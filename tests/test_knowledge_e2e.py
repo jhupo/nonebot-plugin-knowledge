@@ -8,7 +8,13 @@ require("knowledge")
 from nonebot_plugin_orm import init_orm
 
 import knowledge as kb
-from knowledge.commands import dispatch_subcommand, kb_parser
+from knowledge.commands import (
+    dispatch_subcommand,
+    format_parse_exit,
+    kb_parser,
+    render_main_help,
+    render_subcommand_help,
+)
 from knowledge.service import knowledge_service
 from knowledge.storage.base import reset_storage_backend_cache
 
@@ -129,6 +135,28 @@ async def test_multi_kb_hybrid_search_degradation_and_reindex(tmp_path: Path) ->
     ns_check = kb_parser.parse_args(["check", "it"])
     out_check = await dispatch_subcommand(ns_check, dummy_event)
     assert "sqlite" in out_check.lower()
+
+    # Verify clean formatted help (no raw 'positional arguments:' or '{list,create,...}' dump).
+    from nonebot.exception import ParserExit
+
+    main_help = render_main_help()
+    assert "[Knowledge Bases]" in main_help
+    assert "positional arguments:" not in main_help
+    assert "{list,create" not in main_help
+
+    sub_help = render_subcommand_help("search")
+    assert "/kb search <kbs> <query...>" in sub_help
+    assert "--mode" in sub_help
+
+    err_help = format_parse_exit(
+        ParserExit(
+            status=2,
+            message="kb create: error: the following arguments are required: slug",
+        ),
+        ["create"],
+    )
+    assert "missing required arguments: slug" in err_help
+    assert "/kb create <slug>" in err_help
 
     # 10. Clean shutdown.
     await knowledge_service.shutdown()

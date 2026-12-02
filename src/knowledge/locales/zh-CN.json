@@ -9,6 +9,47 @@
       "aliases": ["知识库"],
       "desc": "多知识库管理与混合检索命令"
     },
+    "help": {
+      "usage_line": "用法：/kb <子命令> [参数]（发送 '/kb <子命令> -h' 查看详细参数）",
+      "sub_usage": "用法：{usage}",
+      "sub_desc": "说明：{desc}（所需权限：{role}）",
+      "sub_args_header": "参数说明：",
+      "value_placeholder": "值",
+      "default_suffix": "（默认：{default}）",
+      "parse_error": "参数格式有误：{detail}",
+      "parse_hint": "发送 '/kb -h' 查看完整子命令列表。",
+      "err_missing_args": "缺少必填参数：{args}",
+      "err_unknown_args": "包含未识别的参数：{args}",
+      "err_invalid_choice": "无效选项 {val}（可选值：{choices}）",
+      "err_invalid_value": "参数 {arg} 的值格式无效：{val}",
+      "cat_kb": "知识库管理",
+      "cat_doc": "文档维护",
+      "cat_search": "知识检索",
+      "cat_index": "索引与任务",
+      "cat_admin": "权限与运维"
+    },
+    "role": {
+      "read": "只读",
+      "write": "可读写",
+      "editor": "可编辑管理员",
+      "admin": "管理员",
+      "superuser": "超级管理员"
+    },
+    "status_label": {
+      "active": "正常",
+      "archived": "已归档",
+      "building": "构建中",
+      "superseded": "已替换",
+      "queued": "排队中",
+      "running": "运行中",
+      "succeeded": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消",
+      "ok": "正常",
+      "error": "异常",
+      "default": "默认",
+      "page_prefix": "第"
+    },
     "arg": {
       "slug": "知识库唯一短标识（如 it）",
       "embedder": "已配置的向量模型键名",

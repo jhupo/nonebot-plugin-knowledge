@@ -1,4 +1,6 @@
+import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -6,7 +8,7 @@ from nonebot import on_shell_command
 from nonebot.adapters import Bot, Event
 from nonebot.exception import MatcherException, ParserExit
 from nonebot.matcher import Matcher
-from nonebot.params import ShellCommandArgs
+from nonebot.params import ShellCommandArgs, ShellCommandArgv
 from nonebot.permission import SUPERUSER, Permission
 from nonebot.rule import ArgumentParser, Namespace
 
@@ -16,11 +18,28 @@ from .schemas import EmbedderCheckResult
 from .service import knowledge_service
 
 RoleLevel = Literal["read", "write", "admin", "superuser"]
+HelpCategory = Literal["kb", "doc", "search", "index", "admin"]
 SubcommandHandler = Callable[[Namespace, Event], Awaitable[str]]
 PermissionChecker = Callable[[Bot, Event, str, RoleLevel, Namespace], Awaitable[bool]]
 ArgSpec = tuple[tuple[str, ...], dict[str, Any]]
 
 ROLE_RANK: dict[str, int] = {"read": 1, "write": 2, "editor": 2, "admin": 3, "superuser": 4}
+_CATEGORY_ORDER: tuple[tuple[HelpCategory, str], ...] = (
+    ("kb", "cmd.help.cat_kb"),
+    ("doc", "cmd.help.cat_doc"),
+    ("search", "cmd.help.cat_search"),
+    ("index", "cmd.help.cat_index"),
+    ("admin", "cmd.help.cat_admin"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _SubcommandSpec:
+    name: str
+    help_key: str
+    role: RoleLevel
+    category: HelpCategory
+    args: tuple[ArgSpec, ...]
 
 
 class PermissionGate:
@@ -38,10 +57,23 @@ set_permission_checker = permission_gate.set_checker
 
 kb_parser = ArgumentParser("kb", description=t("cmd.kb.desc"))
 _SUBPARSERS = kb_parser.add_subparsers(dest="subcommand")
+_SUBCOMMAND_SPECS: dict[str, _SubcommandSpec] = {}
 
 
 def _arg(*flags: str, **kwargs: Any) -> ArgSpec:
     return (flags, kwargs)
+
+
+def _infer_category(name: str) -> HelpCategory:
+    if name in {"list", "create", "info", "update", "delete"}:
+        return "kb"
+    if name in {"docs", "add", "add-text", "replace", "remove", "sync"}:
+        return "doc"
+    if name == "search":
+        return "search"
+    if name in {"status", "reindex", "jobs", "job", "retry", "cancel"}:
+        return "index"
+    return "admin"
 
 
 def subcommand(
@@ -49,11 +81,20 @@ def subcommand(
     *,
     help_key: str,
     role: RoleLevel = "admin",
+    category: HelpCategory | None = None,
     args: tuple[ArgSpec, ...] = (),
 ):
     """Register a /kb subcommand parser together with its required role and async handler."""
 
     def decorator(fn: SubcommandHandler) -> SubcommandHandler:
+        resolved_cat = category or _infer_category(name)
+        _SUBCOMMAND_SPECS[name] = _SubcommandSpec(
+            name=name,
+            help_key=help_key,
+            role=role,
+            category=resolved_cat,
+            args=args,
+        )
         parser = _SUBPARSERS.add_parser(name, help=t(help_key))
         for flags, raw_opts in args:
             opts = dict(raw_opts)
@@ -65,6 +106,137 @@ def subcommand(
         return fn
 
     return decorator
+
+
+def render_main_help() -> str:
+    """Render a clean, categorized, localized help overview for /kb."""
+    lines = [t("cmd.kb.desc"), t("cmd.help.usage_line")]
+    pad_width = max((len(n) for n in _SUBCOMMAND_SPECS), default=12) + 2
+
+    for cat_id, cat_title_key in _CATEGORY_ORDER:
+        items = [spec for spec in _SUBCOMMAND_SPECS.values() if spec.category == cat_id]
+        if not items:
+            continue
+        lines.append("")
+        lines.append(f"[{t(cat_title_key)}]")
+        for spec in items:
+            lines.append(f"  {spec.name.ljust(pad_width)}{t(spec.help_key)}")
+    return "\n".join(lines)
+
+
+_MISSING_ARGS_RE = re.compile(r"the following arguments are required:\s*(.+)$")
+_UNKNOWN_ARGS_RE = re.compile(r"unrecognized arguments:\s*(.+)$")
+_INVALID_CHOICE_RE = re.compile(r"invalid choice:\s*(.+?)\s*\(choose from\s*(.+)\)$")
+_INVALID_VAL_RE = re.compile(r"argument\s+(.+?):\s+invalid\s+\w+\s+value:\s*(.+)$")
+
+
+def _localize_role(role: str) -> str:
+    key = f"cmd.role.{role}"
+    translated = t(key)
+    return role if translated == key else translated
+
+
+def _localize_status(status: str) -> str:
+    key = f"cmd.status_label.{status}"
+    translated = t(key)
+    return status if translated == key else translated
+
+
+def _localize_parse_detail(detail: str) -> str:
+    m = _MISSING_ARGS_RE.search(detail)
+    if m:
+        return t("cmd.help.err_missing_args", args=m.group(1).strip())
+    m = _UNKNOWN_ARGS_RE.search(detail)
+    if m:
+        return t("cmd.help.err_unknown_args", args=m.group(1).strip())
+    m = _INVALID_CHOICE_RE.search(detail)
+    if m:
+        return t("cmd.help.err_invalid_choice", val=m.group(1).strip(), choices=m.group(2).strip())
+    m = _INVALID_VAL_RE.search(detail)
+    if m:
+        return t("cmd.help.err_invalid_value", arg=m.group(1).strip(), val=m.group(2).strip())
+    return detail
+
+
+def _format_arg_usage_token(flags: tuple[str, ...], opts: dict[str, Any]) -> str:
+    label = "/".join(flags)
+    is_opt = label.startswith("-")
+    action = opts.get("action")
+    nargs = opts.get("nargs")
+    choices = opts.get("choices")
+
+    if not is_opt:
+        if nargs == "?":
+            return f"[{label}]"
+        if nargs in ("+", "*"):
+            return f"<{label}...>"
+        return f"<{label}>"
+
+    if action in ("store_true", "store_false"):
+        return f"[{label}]"
+
+    placeholder = t("cmd.help.value_placeholder")
+    val_hint = f"{{{'|'.join(str(c) for c in choices)}}}" if choices else placeholder
+    token = f"{label} {val_hint}"
+    return token if opts.get("required") else f"[{token}]"
+
+
+def render_subcommand_help(name: str) -> str:
+    """Render a clean, localized detail card for a specific /kb subcommand."""
+    spec = _SUBCOMMAND_SPECS.get(name)
+    if spec is None:
+        return render_main_help()
+
+    usage_tokens = [f"/kb {spec.name}"]
+    arg_rows: list[tuple[str, str]] = []
+
+    for flags, opts in spec.args:
+        usage_tokens.append(_format_arg_usage_token(flags, opts))
+        label = ", ".join(flags)
+        help_id = opts.get("help_key")
+        desc = t(help_id) if isinstance(help_id, str) else ""
+        default_val = opts.get("default")
+        if (
+            default_val is not None
+            and default_val != ""
+            and opts.get("action") not in ("store_true", "store_false")
+        ):
+            desc += t("cmd.help.default_suffix", default=default_val)
+        arg_rows.append((label, desc))
+
+    lines = [
+        t("cmd.help.sub_usage", usage=" ".join(usage_tokens)),
+        t("cmd.help.sub_desc", desc=t(spec.help_key), role=_localize_role(spec.role)),
+    ]
+    if arg_rows:
+        pad_width = max(len(lbl) for lbl, _ in arg_rows) + 2
+        lines.append("")
+        lines.append(t("cmd.help.sub_args_header"))
+        for lbl, desc in arg_rows:
+            lines.append(f"  {lbl.ljust(pad_width)}{desc}")
+    return "\n".join(lines)
+
+
+def format_parse_exit(err: ParserExit, argv: list[Any] | None = None) -> str:
+    """Format argparse help or error exit into clean localized chat text."""
+    str_tokens = [str(tok).strip() for tok in (argv or []) if str(tok).strip()]
+    first = str_tokens[0] if str_tokens else ""
+
+    if err.status == 0:
+        if first in _SUBCOMMAND_SPECS:
+            return render_subcommand_help(first)
+        return render_main_help()
+
+    raw_msg = (err.message or "").strip()
+    detail = raw_msg.splitlines()[-1].strip() if raw_msg else "invalid syntax"
+    for prefix in ("kb: error:", "error:"):
+        if prefix in detail:
+            detail = detail.split(prefix, 1)[-1].strip()
+
+    error_line = t("cmd.help.parse_error", detail=_localize_parse_detail(detail))
+    if first in _SUBCOMMAND_SPECS:
+        return f"{error_line}\n\n{render_subcommand_help(first)}"
+    return f"{error_line}\n{t('cmd.help.parse_hint')}"
 
 
 def _extract_attachment_source(event: Event) -> str | None:
@@ -191,17 +363,18 @@ async def _cmd_info(ns: Namespace, _event: Event) -> str:
     kb = await knowledge_service.get_kb(ns.slug)
     if kb is None:
         return t("error.kb_not_found", slug=ns.slug)
+    default_lbl = t("cmd.status_label.default")
     return t(
         "reply.kb_info",
         slug=kb.slug,
         name=kb.name,
-        status=kb.status,
+        status=_localize_status(kb.status),
         desc=kb.description or "-",
         embedder=kb.embedder_profile,
         dim=kb.active_dimension or "-",
         ver=kb.active_index_version_id or "-",
-        max_tokens=kb.chunk_max_tokens or "default",
-        overlap=kb.chunk_overlap_tokens if kb.chunk_overlap_tokens is not None else "default",
+        max_tokens=kb.chunk_max_tokens or default_lbl,
+        overlap=kb.chunk_overlap_tokens if kb.chunk_overlap_tokens is not None else default_lbl,
         sync_dir=kb.sync_dir or "-",
         docs=kb.doc_count,
         chunks=kb.chunk_count,
@@ -564,7 +737,7 @@ async def _cmd_check(ns: Namespace, _event: Event) -> str:
     header = t(
         "reply.check_header",
         dialect=health.dialect,
-        storage_ok="OK" if health.storage_ok else "ERROR",
+        storage_ok=_localize_status("ok" if health.storage_ok else "error"),
         storage_detail=health.storage_detail,
     )
     return "\n".join([header, *_format_embedder_checks(health.embedders)])
@@ -612,7 +785,7 @@ async def _cmd_editor_add(ns: Namespace, event: Event) -> str:
     grant = await knowledge_service.grant_editor(
         ns.user_id, role=ns.role, granted_by=operator
     )
-    return t("reply.editor_added", user_id=grant.user_id, role=grant.role)
+    return t("reply.editor_added", user_id=grant.user_id, role=_localize_role(grant.role))
 
 
 @subcommand(
@@ -693,7 +866,7 @@ async def dispatch_subcommand(
 ) -> str:
     handler: SubcommandHandler | None = getattr(ns, "handler", None)
     if handler is None:
-        return kb_parser.format_help()
+        return render_main_help()
     if bot is not None:
         await authorize_subcommand(bot, event, ns)
     return await handler(ns, event)
@@ -713,8 +886,9 @@ kb_cmd = on_shell_command(
 async def handle_kb_parse_exit(
     matcher: Matcher,
     err: Annotated[ParserExit, ShellCommandArgs()],
+    argv: Annotated[list[Any] | None, ShellCommandArgv()] = None,
 ) -> None:
-    await matcher.finish(err.message)
+    await matcher.finish(format_parse_exit(err, argv))
 
 
 @kb_cmd.handle()
@@ -731,5 +905,8 @@ async def handle_kb_exec(
     except KnowledgeError as exc:
         if exc.code == "missing_source":
             await matcher.finish(t("reply.missing_source"))
-        await matcher.finish(t(f"error.{exc.code}", **exc.params))
+        params = dict(exc.params)
+        if exc.code == "permission_denied" and "role" in params:
+            params["role"] = _localize_role(str(params["role"]))
+        await matcher.finish(t(f"error.{exc.code}", **params))
     await matcher.finish(output)

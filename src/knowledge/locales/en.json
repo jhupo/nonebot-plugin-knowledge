@@ -9,6 +9,47 @@
       "aliases": [],
       "desc": "Manage multiple knowledge bases and run hybrid search"
     },
+    "help": {
+      "usage_line": "Usage: /kb <subcommand> [options] (use '/kb <subcommand> -h' for details)",
+      "sub_usage": "Usage: {usage}",
+      "sub_desc": "Description: {desc} (role: {role})",
+      "sub_args_header": "Arguments:",
+      "value_placeholder": "VALUE",
+      "default_suffix": " (default: {default})",
+      "parse_error": "Invalid arguments: {detail}",
+      "parse_hint": "Use '/kb -h' to view all available subcommands.",
+      "err_missing_args": "missing required arguments: {args}",
+      "err_unknown_args": "unrecognized arguments: {args}",
+      "err_invalid_choice": "invalid choice {val} (choose from {choices})",
+      "err_invalid_value": "invalid value for {arg}: {val}",
+      "cat_kb": "Knowledge Bases",
+      "cat_doc": "Documents",
+      "cat_search": "Retrieval",
+      "cat_index": "Indexes & Jobs",
+      "cat_admin": "Permissions & Maintenance"
+    },
+    "role": {
+      "read": "read",
+      "write": "write",
+      "editor": "editor",
+      "admin": "admin",
+      "superuser": "superuser"
+    },
+    "status_label": {
+      "active": "active",
+      "archived": "archived",
+      "building": "building",
+      "superseded": "superseded",
+      "queued": "queued",
+      "running": "running",
+      "succeeded": "succeeded",
+      "failed": "failed",
+      "cancelled": "cancelled",
+      "ok": "OK",
+      "error": "ERROR",
+      "default": "default",
+      "page_prefix": "p."
+    },
     "arg": {
       "slug": "Unique knowledge base slug (e.g. it)",
       "embedder": "Configured embedder profile name",
