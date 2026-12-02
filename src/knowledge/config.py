@@ -39,6 +39,7 @@ class Config(BaseModel):
     knowledge_default_embedder: str | None = None
     knowledge_rrf_k: int = Field(default=60, ge=1)
     knowledge_reply_max_bytes: int = Field(default=3500, ge=0)
+    knowledge_max_file_bytes: int = Field(default=50 * 1024 * 1024, ge=0)
 
     @model_validator(mode="after")
     def _normalize_profiles(self) -> "Config":

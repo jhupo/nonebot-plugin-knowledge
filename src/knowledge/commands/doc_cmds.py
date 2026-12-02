@@ -1,7 +1,7 @@
 from typing import Literal, cast
 
 from arclet.alconna import Arparma
-from nonebot.adapters import Event
+from nonebot.adapters import Bot, Event
 from nonebot.matcher import Matcher
 from uniperm import perm_guard
 
@@ -40,12 +40,12 @@ async def exec_docs(arp: Arparma, _event: Event) -> str:
     return "\n".join(lines)
 
 
-async def exec_add(arp: Arparma, event: Event) -> str:
+async def exec_add(arp: Arparma, event: Event, bot: Bot | None = None) -> str:
     slug = str(arp.query("add.slug"))
     source = arp.query("add.source")
     title = arp.query("add.title.title")
     delimiter = arp.query("add.delimiter.delimiter")
-    content, resolved_title, uri = await resolve_document_input(source, event, title)
+    content, resolved_title, uri = await resolve_document_input(source, event, title, bot=bot)
     doc = await knowledge_service.add_document(
         slug,
         content=content,
@@ -84,13 +84,13 @@ async def exec_add_text(arp: Arparma, _event: Event) -> str:
     )
 
 
-async def exec_replace(arp: Arparma, event: Event) -> str:
+async def exec_replace(arp: Arparma, event: Event, bot: Bot | None = None) -> str:
     slug = str(arp.query("replace.slug"))
     doc_id = int(arp.query("replace.doc_id"))
     source = arp.query("replace.source")
     title = arp.query("replace.title.title")
     delimiter = arp.query("replace.delimiter.delimiter")
-    content, resolved_title, _ = await resolve_document_input(source, event, title)
+    content, resolved_title, _ = await resolve_document_input(source, event, title, bot=bot)
     doc = await knowledge_service.update_document(
         slug,
         doc_id,
@@ -181,8 +181,8 @@ async def _on_docs(arp: Arparma, event: Event, matcher: Matcher) -> None:
 
 
 @kb_cmd.assign("add", parameterless=[perm_guard(PERM_KB_WRITE)])
-async def _on_add(arp: Arparma, event: Event, matcher: Matcher) -> None:
-    await run_command(matcher, "add", lambda: exec_add(arp, event))
+async def _on_add(arp: Arparma, bot: Bot, event: Event, matcher: Matcher) -> None:
+    await run_command(matcher, "add", lambda: exec_add(arp, event, bot))
 
 
 @kb_cmd.assign("add-text", parameterless=[perm_guard(PERM_KB_WRITE)])
@@ -191,8 +191,8 @@ async def _on_add_text(arp: Arparma, event: Event, matcher: Matcher) -> None:
 
 
 @kb_cmd.assign("replace", parameterless=[perm_guard(PERM_KB_WRITE)])
-async def _on_replace(arp: Arparma, event: Event, matcher: Matcher) -> None:
-    await run_command(matcher, "replace", lambda: exec_replace(arp, event))
+async def _on_replace(arp: Arparma, bot: Bot, event: Event, matcher: Matcher) -> None:
+    await run_command(matcher, "replace", lambda: exec_replace(arp, event, bot))
 
 
 @kb_cmd.assign("remove", parameterless=[perm_guard(PERM_KB_WRITE)])

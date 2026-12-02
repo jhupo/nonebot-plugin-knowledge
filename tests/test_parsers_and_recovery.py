@@ -344,3 +344,52 @@ async def test_utf8_byte_split_and_chunked_matcher_delivery() -> None:
         assert all(len(m.encode("utf-8")) <= 160 for m in [*matcher.sent, *matcher.finished])
     finally:
         plugin_config.knowledge_reply_max_bytes = prev_limit
+
+
+async def test_dingtalk_attachment_download_and_size_limit() -> None:
+    from knowledge.commands.formatting import resolve_document_input
+    from knowledge.config import plugin_config
+    from knowledge.exceptions import InvalidOperationError
+
+    class _FakeSeg:
+        def __init__(self, data: dict) -> None:
+            self.data = data
+
+        def is_text(self) -> bool:
+            return False
+
+    class _AttachEvent(DummyEvent):
+        attach_size: int = 12
+
+        def get_message(self):
+            return [
+                _FakeSeg({"download_code": "dl_123", "name": "guide.md", "size": self.attach_size})
+            ]
+
+    class _DownloadBot(DummyBot):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, int]] = []
+
+        async def download_file(self, code: str, *, max_bytes: int = 0) -> bytes:
+            self.calls.append((code, max_bytes))
+            return b"# Hello Docs"
+
+    bot = _DownloadBot()
+    prev_max = plugin_config.knowledge_max_file_bytes
+    plugin_config.knowledge_max_file_bytes = 1024
+    try:
+        raw, resolved_title, uri = await resolve_document_input(
+            None, _AttachEvent(attach_size=12), None, bot=bot
+        )
+        assert raw == b"# Hello Docs"
+        assert resolved_title == "guide.md"
+        assert uri is None
+        assert bot.calls == [("dl_123", 1024)]
+
+        bot.calls.clear()
+        with pytest.raises(InvalidOperationError, match="exceeds max allowed"):
+            await resolve_document_input(None, _AttachEvent(attach_size=4096), None, bot=bot)
+        assert bot.calls == []
+    finally:
+        plugin_config.knowledge_max_file_bytes = prev_max

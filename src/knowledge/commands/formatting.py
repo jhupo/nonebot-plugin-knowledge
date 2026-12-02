@@ -3,12 +3,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from nonebot import logger
-from nonebot.adapters import Event
+from nonebot.adapters import Bot, Event
 from nonebot.exception import MatcherException
 from nonebot.matcher import Matcher
 
 from ..config import plugin_config
-from ..exceptions import KnowledgeError
+from ..exceptions import InvalidOperationError, KnowledgeError
 from ..i18n import t
 from ..schemas import EmbedderCheckResult
 from ..services import knowledge_service
@@ -160,20 +160,69 @@ def _extract_attachment_source(event: Event) -> str | None:
     return None
 
 
+def _extract_download_code_attachment(
+    event: Event,
+) -> tuple[str, str | None, int | None] | None:
+    """Scan message segments for an adapter attachment exposing download_code."""
+    try:
+        msg = event.get_message()
+    except Exception:
+        return None
+    for seg in msg:
+        if seg.is_text():
+            continue
+        data = seg.data or {}
+        code = data.get("download_code")
+        if isinstance(code, str) and code.strip():
+            name = data.get("name")
+            size = data.get("size")
+            return (
+                code.strip(),
+                name if isinstance(name, str) and name.strip() else None,
+                int(size) if isinstance(size, int) else None,
+            )
+    return None
+
+
 async def resolve_document_input(
     source: str | None,
     event: Event,
     title: str | None,
+    *,
+    bot: Bot | None = None,
 ) -> tuple[bytes | Path, str | None, str | None]:
+    max_bytes = plugin_config.knowledge_max_file_bytes
     effective = source or _extract_attachment_source(event)
-    if not effective:
-        raise KnowledgeError("Missing source", code="missing_source")
+    if effective:
+        if effective.startswith(("http://", "https://")):
+            raw, remote_name = await knowledge_service.fetch_url_bytes(effective)
+            if max_bytes > 0 and len(raw) > max_bytes:
+                raise InvalidOperationError(
+                    f"File size ({len(raw)} bytes) exceeds max allowed ({max_bytes} bytes)."
+                )
+            return raw, title or remote_name, effective
 
-    if effective.startswith(("http://", "https://")):
-        raw, remote_name = await knowledge_service.fetch_url_bytes(effective)
-        return raw, title or remote_name, effective
+        path = Path(effective)
+        if max_bytes > 0 and path.is_file() and path.stat().st_size > max_bytes:
+            raise InvalidOperationError(
+                f"File size ({path.stat().st_size} bytes) exceeds max allowed ({max_bytes} bytes)."
+            )
+        return path, title, None
 
-    return Path(effective), title, None
+    dl = _extract_download_code_attachment(event)
+    if dl is not None and bot is not None and hasattr(bot, "download_file"):
+        code, remote_name, size = dl
+        if max_bytes > 0 and size is not None and size > max_bytes:
+            raise InvalidOperationError(
+                f"Attachment size ({size} bytes) exceeds max allowed ({max_bytes} bytes)."
+            )
+        try:
+            raw = await bot.download_file(code, max_bytes=max_bytes)  # type: ignore[attr-defined]
+        except ValueError as exc:
+            raise InvalidOperationError(str(exc)) from exc
+        return raw, title or remote_name, None
+
+    raise KnowledgeError("Missing source", code="missing_source")
 
 
 def format_embedder_checks(checks: list[EmbedderCheckResult]) -> list[str]:
