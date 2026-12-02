@@ -3,9 +3,10 @@ import io
 import json
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import jieba
 import tiktoken
@@ -15,6 +16,9 @@ from .exceptions import EmptyDocumentError, UnsupportedFormatError
 _FTS_TOKENIZER = jieba.Tokenizer()
 _TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+_FENCE_RE = re.compile(r"^\s*```")
+_EMPH_TITLE_RE = re.compile(r"^\*+\s*(.+?)\s*\*+$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,31 +80,62 @@ def _decode_text_bytes(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _infer_block_title(lines: list[str]) -> str:
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or _FENCE_RE.match(stripped) or _HR_RE.match(stripped):
+            continue
+        emph = _EMPH_TITLE_RE.match(stripped)
+        if emph:
+            return emph.group(1).strip()[:120]
+        if len(stripped) <= 80:
+            return stripped
+        break
+    return ""
+
+
 def _parse_markdown(data: bytes, _title: str) -> list[ParsedBlock]:
     text = _decode_text_bytes(data).replace("\r\n", "\n")
     blocks: list[ParsedBlock] = []
     heading_stack: list[tuple[int, str]] = []
     buf: list[str] = []
+    in_fence = False
 
     def flush() -> None:
-        body = "\n".join(buf).strip()
+        if not buf:
+            return
+        cleaned_lines = [ln for ln in buf if not _FENCE_RE.match(ln)]
+        body = "\n".join(cleaned_lines).strip()
+        fallback_title = _infer_block_title(cleaned_lines)
         buf.clear()
         if body:
-            path = " > ".join(h for _, h in heading_stack)
+            path = " > ".join(h for _, h in heading_stack) or fallback_title
             blocks.append(ParsedBlock(text=body, section_path=path))
 
     for line in text.split("\n"):
-        match = _HEADING_RE.match(line.strip())
-        if match:
+        stripped = line.strip()
+        if _FENCE_RE.match(stripped):
+            in_fence = not in_fence
+            buf.append(line)
+            continue
+
+        if not in_fence and _HR_RE.match(stripped):
             flush()
-            level = len(match.group(1))
-            heading = match.group(2).strip()
-            while heading_stack and heading_stack[-1][0] >= level:
-                heading_stack.pop()
-            heading_stack.append((level, heading))
-            buf.append(line)
-        else:
-            buf.append(line)
+            continue
+
+        if not in_fence:
+            match = _HEADING_RE.match(stripped)
+            if match:
+                flush()
+                level = len(match.group(1))
+                heading = match.group(2).strip()
+                while heading_stack and heading_stack[-1][0] >= level:
+                    heading_stack.pop()
+                heading_stack.append((level, heading))
+                buf.append(line)
+                continue
+
+        buf.append(line)
     flush()
     return blocks
 
@@ -174,15 +209,76 @@ register_document_parser("docx", _parse_docx)
 register_document_parser("pdf", _parse_pdf)
 
 
-def parse_document_blocks(data: bytes, *, ext: str, title: str) -> list[ParsedBlock]:
+def _decode_delimiter(raw: str) -> str:
+    return raw.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+
+
+def _split_blocks_by_delimiter(blocks: list[ParsedBlock], delimiter: str) -> list[ParsedBlock]:
+    sep = _decode_delimiter(delimiter)
+    if not sep:
+        return blocks
+
+    out: list[ParsedBlock] = []
+    for block in blocks:
+        for part in block.text.split(sep):
+            cleaned_lines = [ln for ln in part.split("\n") if not _FENCE_RE.match(ln)]
+            body = "\n".join(cleaned_lines).strip()
+            if not body:
+                continue
+            section = block.section_path or _infer_block_title(cleaned_lines)
+            out.append(ParsedBlock(text=body, section_path=section, page_no=block.page_no))
+    return out
+
+
+def parse_document_blocks(
+    data: bytes,
+    *,
+    ext: str,
+    title: str,
+    delimiter: str | None = None,
+) -> list[ParsedBlock]:
     normalized = ext.lower().lstrip(".")
-    parser = _PARSERS.get(normalized)
-    if parser is None:
-        raise UnsupportedFormatError(normalized)
-    blocks = parser(data, title)
+    if delimiter and normalized in ("md", "markdown", "txt"):
+        text = _decode_text_bytes(data).replace("\r\n", "\n")
+        blocks = _split_blocks_by_delimiter([ParsedBlock(text=text)], delimiter)
+    else:
+        parser = _PARSERS.get(normalized)
+        if parser is None:
+            raise UnsupportedFormatError(normalized)
+        blocks = parser(data, title)
+        if delimiter:
+            blocks = _split_blocks_by_delimiter(blocks, delimiter)
+
     if not blocks or not any(b.text.strip() for b in blocks):
         raise EmptyDocumentError(title)
     return blocks
+
+
+def prepare_prebuilt_chunks(items: Sequence[str | ParsedBlock]) -> list[PreparedChunk]:
+    """Convert caller-supplied pre-chunked blocks directly into PreparedChunks without splitting."""
+    chunks: list[PreparedChunk] = []
+    for item in items:
+        if isinstance(item, ParsedBlock):
+            text = item.text.strip()
+            section_path = item.section_path
+            page_no = item.page_no
+        else:
+            text = str(item).strip()
+            section_path = ""
+            page_no = None
+        if not text:
+            continue
+        chunks.append(
+            PreparedChunk(
+                ordinal=len(chunks),
+                section_path=section_path,
+                page_no=page_no,
+                token_count=count_tokens(text),
+                content=text,
+                segmented_text=segment_for_fts(text),
+            )
+        )
+    return chunks
 
 
 def serialize_blocks(blocks: list[ParsedBlock]) -> str:
@@ -213,20 +309,83 @@ def deserialize_blocks(raw_text: str) -> list[ParsedBlock]:
     return [ParsedBlock(text=raw_text)] if raw_text.strip() else []
 
 
+def _tail_by_tokens(text: str, overlap_tokens: int) -> str:
+    """Return a clean UTF-8 suffix of text bounded by overlap_tokens without splitting chars."""
+    if overlap_tokens <= 0 or not text:
+        return ""
+    if count_tokens(text) <= overlap_tokens:
+        return text.strip()
+
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        toks = count_tokens(line)
+        if kept and used + toks > overlap_tokens:
+            break
+        if toks > overlap_tokens:
+            if not kept:
+                # Take trailing characters cleanly without slicing BPE bytes.
+                lo, hi = 0, len(line)
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    if count_tokens(line[mid:]) <= overlap_tokens:
+                        hi = mid
+                    else:
+                        lo = mid + 1
+                return line[lo:].strip()
+            break
+        kept.append(line)
+        used += toks
+    return "\n".join(reversed(kept)).strip()
+
+
 def _split_long_text(text: str, max_tokens: int, overlap_tokens: int) -> list[str]:
-    token_ids = _TIKTOKEN_ENC.encode(text, disallowed_special=())
-    if len(token_ids) <= max_tokens:
+    """Split text along line/character boundaries so multi-byte UTF-8 chars are never corrupted."""
+    if count_tokens(text) <= max_tokens:
         return [text]
 
-    step = max(1, max_tokens - overlap_tokens)
+    units: list[str] = []
+    for line in text.split("\n"):
+        if count_tokens(line) <= max_tokens:
+            units.append(line)
+            continue
+        # Split an overly long single line on character boundaries via binary search.
+        start = 0
+        while start < len(line):
+            lo, hi = start + 1, len(line)
+            best = start + 1
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if count_tokens(line[start:mid]) <= max_tokens:
+                    best = mid
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            seg = line[start:best].strip()
+            if seg:
+                units.append(seg)
+            start = best
+
     pieces: list[str] = []
-    for start in range(0, len(token_ids), step):
-        window = token_ids[start : start + max_tokens]
-        decoded = _TIKTOKEN_ENC.decode(window).strip()
-        if decoded:
-            pieces.append(decoded)
-        if start + max_tokens >= len(token_ids):
-            break
+    cur: list[str] = []
+    cur_tokens = 0
+    for unit in units:
+        u_tokens = count_tokens(unit)
+        if cur and cur_tokens + u_tokens > max_tokens:
+            combined = "\n".join(cur).strip()
+            if combined:
+                pieces.append(combined)
+            tail = _tail_by_tokens(combined, overlap_tokens)
+            cur = [tail] if tail and count_tokens(tail) + u_tokens <= max_tokens else []
+            cur_tokens = count_tokens(cur[0]) if cur else 0
+        cur.append(unit)
+        cur_tokens += u_tokens
+
+    if cur:
+        combined = "\n".join(cur).strip()
+        if combined:
+            pieces.append(combined)
     return pieces
 
 
@@ -269,8 +428,7 @@ def chunk_blocks(
         combined = "\n\n".join(cur_texts)
         emit(combined, cur_section, cur_page)
         if overlap_tokens > 0:
-            ids = _TIKTOKEN_ENC.encode(combined, disallowed_special=())
-            tail = _TIKTOKEN_ENC.decode(ids[-overlap_tokens:]).strip()
+            tail = _tail_by_tokens(combined, overlap_tokens)
             cur_texts = [tail] if tail else []
             cur_tokens = count_tokens(tail) if tail else 0
         else:
@@ -314,6 +472,29 @@ def chunk_blocks(
         emit("\n\n".join(cur_texts), cur_section, cur_page)
 
     return chunks
+
+
+def resolve_chunk_bounds(
+    *max_candidates: Any,
+    overlap_candidates: Sequence[Any],
+    default_max: int,
+    default_overlap: int,
+) -> tuple[int, int]:
+    """Resolve effective (max_tokens, overlap_tokens) with type safety and bounds clamping."""
+    max_tokens = default_max
+    for val in max_candidates:
+        if val is not None:
+            max_tokens = int(val)
+            break
+
+    overlap = default_overlap
+    for val in overlap_candidates:
+        if val is not None:
+            overlap = int(val)
+            break
+
+    overlap = max(0, min(overlap, max(0, max_tokens - 1)))
+    return max_tokens, overlap
 
 
 def infer_extension(source_name: str, explicit_ext: str | None = None) -> str:

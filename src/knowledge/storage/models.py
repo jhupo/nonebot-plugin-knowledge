@@ -26,6 +26,7 @@ class KnowledgeBase(Model):
     active_index_version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_max_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_overlap_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chunk_delimiter: Mapped[str | None] = mapped_column(String(128), nullable=True)
     sync_dir: Mapped[str | None] = mapped_column(Text, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     doc_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

@@ -38,6 +38,7 @@ def upgrade(name: str = "") -> None:
         sa.Column("active_index_version_id", sa.Integer(), nullable=True),
         sa.Column("chunk_max_tokens", sa.Integer(), nullable=True),
         sa.Column("chunk_overlap_tokens", sa.Integer(), nullable=True),
+        sa.Column("chunk_delimiter", sa.String(length=128), nullable=True),
         sa.Column("sync_dir", sa.Text(), nullable=True),
         sa.Column("metadata_json", sa.JSON(), nullable=False),
         sa.Column("doc_revision", sa.Integer(), nullable=False),

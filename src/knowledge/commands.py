@@ -1,3 +1,4 @@
+import difflib
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -128,6 +129,7 @@ _MISSING_ARGS_RE = re.compile(r"the following arguments are required:\s*(.+)$")
 _UNKNOWN_ARGS_RE = re.compile(r"unrecognized arguments:\s*(.+)$")
 _INVALID_CHOICE_RE = re.compile(r"invalid choice:\s*(.+?)\s*\(choose from\s*(.+)\)$")
 _INVALID_VAL_RE = re.compile(r"argument\s+(.+?):\s+invalid\s+\w+\s+value:\s*(.+)$")
+_EXPECTED_ARG_RE = re.compile(r"argument\s+(.+?):\s+expected\s+.+\s+argument")
 
 
 def _localize_role(role: str) -> str:
@@ -140,6 +142,14 @@ def _localize_status(status: str) -> str:
     key = f"cmd.status_label.{status}"
     translated = t(key)
     return status if translated == key else translated
+
+
+def _localize_mode(mode: str) -> str:
+    return _localize_status(f"mode_{mode}")
+
+
+def _localize_job_type(job_type: str) -> str:
+    return _localize_status(f"job_{job_type}")
 
 
 def _localize_parse_detail(detail: str) -> str:
@@ -155,6 +165,9 @@ def _localize_parse_detail(detail: str) -> str:
     m = _INVALID_VAL_RE.search(detail)
     if m:
         return t("cmd.help.err_invalid_value", arg=m.group(1).strip(), val=m.group(2).strip())
+    m = _EXPECTED_ARG_RE.search(detail)
+    if m:
+        return t("cmd.help.err_expected_arg", arg=m.group(1).strip())
     return detail
 
 
@@ -227,6 +240,18 @@ def format_parse_exit(err: ParserExit, argv: list[Any] | None = None) -> str:
             return render_subcommand_help(first)
         return render_main_help()
 
+    if first and not first.startswith("-") and first not in _SUBCOMMAND_SPECS:
+        matches = difflib.get_close_matches(first, list(_SUBCOMMAND_SPECS), n=3, cutoff=0.5)
+        if matches:
+            headline = t(
+                "cmd.help.err_unknown_subcmd_suggest",
+                name=first,
+                suggestions=", ".join(matches),
+            )
+        else:
+            headline = t("cmd.help.err_unknown_subcmd", name=first)
+        return f"{headline}\n{t('cmd.help.parse_hint')}"
+
     raw_msg = (err.message or "").strip()
     detail = raw_msg.splitlines()[-1].strip() if raw_msg else "invalid syntax"
     for prefix in ("kb: error:", "error:"):
@@ -237,6 +262,41 @@ def format_parse_exit(err: ParserExit, argv: list[Any] | None = None) -> str:
     if first in _SUBCOMMAND_SPECS:
         return f"{error_line}\n\n{render_subcommand_help(first)}"
     return f"{error_line}\n{t('cmd.help.parse_hint')}"
+
+
+_SNIPPET_FENCE_RE = re.compile(r"^\s*(```+|---+|\*\*\*+)\s*$")
+
+
+def _format_search_snippet(content: str, *, max_chars: int = 260, max_lines: int = 6) -> str:
+    """Clean markdown noise and preserve readable line structure for chat display."""
+    cleaned_lines: list[str] = []
+    prev_blank = False
+    for raw_line in content.replace("\r\n", "\n").split("\n"):
+        if _SNIPPET_FENCE_RE.match(raw_line):
+            continue
+        line = raw_line.strip()
+        if not line:
+            if cleaned_lines and not prev_blank:
+                cleaned_lines.append("")
+                prev_blank = True
+            continue
+        cleaned_lines.append(line)
+        prev_blank = False
+
+    while cleaned_lines and not cleaned_lines[-1]:
+        cleaned_lines.pop()
+
+    truncated = False
+    if len(cleaned_lines) > max_lines:
+        cleaned_lines = cleaned_lines[:max_lines]
+        truncated = True
+
+    text = "\n".join(cleaned_lines)
+    if len(text) > max_chars:
+        text = text[: max_chars - 3].rstrip() + "..."
+    elif truncated:
+        text = text.rstrip() + "\n..."
+    return text
 
 
 def _extract_attachment_source(event: Event) -> str | None:
@@ -318,7 +378,7 @@ async def _cmd_list(ns: Namespace, _event: Event) -> str:
                 "reply.kb_list_item",
                 slug=item.slug,
                 name=item.name,
-                status=item.status,
+                status=_localize_status(item.status),
                 embedder=item.embedder_profile,
                 docs=item.doc_count,
                 chunks=item.chunk_count,
@@ -337,6 +397,7 @@ async def _cmd_list(ns: Namespace, _event: Event) -> str:
         _arg("--embedder", default=None, help_key="cmd.arg.embedder"),
         _arg("--chunk-tokens", type=int, default=None, help_key="cmd.arg.chunk_tokens"),
         _arg("--chunk-overlap", type=int, default=None, help_key="cmd.arg.chunk_overlap"),
+        _arg("--delimiter", default=None, help_key="cmd.arg.delimiter"),
         _arg("--sync-dir", default=None, help_key="cmd.arg.sync_dir"),
     ),
 )
@@ -348,6 +409,7 @@ async def _cmd_create(ns: Namespace, _event: Event) -> str:
         embedder=ns.embedder,
         chunk_max_tokens=ns.chunk_tokens,
         chunk_overlap_tokens=ns.chunk_overlap,
+        chunk_delimiter=ns.delimiter,
         sync_dir=ns.sync_dir,
     )
     return t("reply.kb_created", slug=kb.slug, name=kb.name, embedder=kb.embedder_profile)
@@ -375,6 +437,7 @@ async def _cmd_info(ns: Namespace, _event: Event) -> str:
         ver=kb.active_index_version_id or "-",
         max_tokens=kb.chunk_max_tokens or default_lbl,
         overlap=kb.chunk_overlap_tokens if kb.chunk_overlap_tokens is not None else default_lbl,
+        delimiter=kb.chunk_delimiter or default_lbl,
         sync_dir=kb.sync_dir or "-",
         docs=kb.doc_count,
         chunks=kb.chunk_count,
@@ -391,6 +454,7 @@ async def _cmd_info(ns: Namespace, _event: Event) -> str:
         _arg("--desc", default=None, help_key="cmd.update.arg_desc"),
         _arg("--chunk-tokens", type=int, default=None, help_key="cmd.arg.chunk_tokens"),
         _arg("--chunk-overlap", type=int, default=None, help_key="cmd.arg.chunk_overlap"),
+        _arg("--delimiter", default=None, help_key="cmd.arg.delimiter"),
         _arg("--sync-dir", default=None, help_key="cmd.arg.sync_dir"),
     ),
 )
@@ -401,6 +465,7 @@ async def _cmd_update(ns: Namespace, _event: Event) -> str:
         description=ns.desc,
         chunk_max_tokens=ns.chunk_tokens,
         chunk_overlap_tokens=ns.chunk_overlap,
+        chunk_delimiter=ns.delimiter,
         sync_dir=ns.sync_dir,
     )
     return t("reply.kb_updated", slug=kb.slug)
@@ -458,6 +523,7 @@ async def _cmd_docs(ns: Namespace, _event: Event) -> str:
         _arg("slug", help_key="cmd.arg.slug"),
         _arg("source", nargs="?", default=None, help_key="cmd.arg.source"),
         _arg("--title", default=None, help_key="cmd.arg.title"),
+        _arg("--delimiter", default=None, help_key="cmd.arg.delimiter"),
     ),
 )
 async def _cmd_add(ns: Namespace, event: Event) -> str:
@@ -467,6 +533,7 @@ async def _cmd_add(ns: Namespace, event: Event) -> str:
         content=content,
         title=resolved_title,
         source_uri=uri,
+        delimiter=ns.delimiter,
     )
     return t(
         "reply.doc_added",
@@ -513,6 +580,7 @@ async def _cmd_add_text(ns: Namespace, _event: Event) -> str:
         _arg("doc_id", type=int, help_key="cmd.arg.doc_id"),
         _arg("source", nargs="?", default=None, help_key="cmd.arg.source"),
         _arg("--title", default=None, help_key="cmd.arg.title"),
+        _arg("--delimiter", default=None, help_key="cmd.arg.delimiter"),
     ),
 )
 async def _cmd_replace(ns: Namespace, event: Event) -> str:
@@ -522,6 +590,7 @@ async def _cmd_replace(ns: Namespace, event: Event) -> str:
         ns.doc_id,
         content=content,
         title=resolved_title,
+        delimiter=ns.delimiter,
     )
     return t(
         "reply.doc_replaced",
@@ -554,7 +623,12 @@ async def _cmd_remove(ns: Namespace, _event: Event) -> str:
 )
 async def _cmd_sync(ns: Namespace, _event: Event) -> str:
     job = await knowledge_service.jobs.enqueue_sync_directory(ns.slug)
-    return t("reply.job_queued", job_id=job.id, job_type=job.job_type, slug=ns.slug)
+    return t(
+        "reply.job_queued",
+        job_id=job.id,
+        job_type=_localize_job_type(job.job_type),
+        slug=ns.slug,
+    )
 
 
 @subcommand(
@@ -581,28 +655,27 @@ async def _cmd_search(ns: Namespace, _event: Event) -> str:
         top_k=ns.top_k,
         mode=ns.mode,
     )
-    lines: list[str] = []
+    sections: list[str] = []
     if result.degraded_kbs:
-        lines.append(t("reply.search_degraded", kbs=", ".join(sorted(result.degraded_kbs))))
+        sections.append(t("reply.search_degraded", kbs=", ".join(sorted(result.degraded_kbs))))
     if not result.hits:
-        lines.append(t("reply.search_empty", query=query_text))
-        return "\n".join(lines)
+        sections.append(t("reply.search_empty", query=query_text))
+        return "\n".join(sections)
 
-    lines.append(
+    sections.append(
         t(
             "reply.search_header",
             query=query_text,
             count=len(result.hits),
-            mode=result.mode,
+            mode=_localize_mode(result.mode),
         )
     )
     for idx, hit in enumerate(result.hits, start=1):
-        loc_parts = [p for p in (hit.section_path, f"p.{hit.page_no}" if hit.page_no else "") if p]
+        page_lbl = t("cmd.status_label.page_fmt", page=hit.page_no) if hit.page_no else ""
+        loc_parts = [p for p in (hit.section_path, page_lbl) if p]
         loc = f" [{' / '.join(loc_parts)}]" if loc_parts else ""
-        snippet = hit.content.strip().replace("\n", " ")
-        if len(snippet) > 220:
-            snippet = snippet[:217] + "..."
-        lines.append(
+        snippet = _format_search_snippet(hit.content)
+        sections.append(
             t(
                 "reply.search_hit",
                 idx=idx,
@@ -613,7 +686,7 @@ async def _cmd_search(ns: Namespace, _event: Event) -> str:
                 snippet=snippet,
             )
         )
-    return "\n".join(lines)
+    return "\n\n".join(sections)
 
 
 @subcommand(
@@ -635,7 +708,7 @@ async def _cmd_status(ns: Namespace, _event: Event) -> str:
                 "reply.status_ver_item",
                 ver_no=ver.version_no,
                 id=ver.id,
-                status=ver.status,
+                status=_localize_status(ver.status),
                 embedder=ver.embedder_profile,
                 provider=ver.provider,
                 model=ver.model_name,
@@ -657,7 +730,12 @@ async def _cmd_reindex(ns: Namespace, _event: Event) -> str:
     job = await knowledge_service.jobs.enqueue_reindex(
         ns.slug, embedder_profile=ns.embedder
     )
-    return t("reply.job_queued", job_id=job.id, job_type=job.job_type, slug=ns.slug)
+    return t(
+        "reply.job_queued",
+        job_id=job.id,
+        job_type=_localize_job_type(job.job_type),
+        slug=ns.slug,
+    )
 
 
 @subcommand(
@@ -677,8 +755,8 @@ async def _cmd_jobs(ns: Namespace, _event: Event) -> str:
                 "reply.jobs_item",
                 id=item.id,
                 slug=item.kb_slug,
-                job_type=item.job_type,
-                status=item.status,
+                job_type=_localize_job_type(item.job_type),
+                status=_localize_status(item.status),
                 done=item.checkpoint.get("done_docs", 0),
                 total=item.checkpoint.get("total_docs", 0),
             )
@@ -698,8 +776,8 @@ async def _cmd_job(ns: Namespace, _event: Event) -> str:
         "reply.job_detail",
         id=item.id,
         slug=item.kb_slug,
-        job_type=item.job_type,
-        status=item.status,
+        job_type=_localize_job_type(item.job_type),
+        status=_localize_status(item.status),
         done=item.checkpoint.get("done_docs", 0),
         total=item.checkpoint.get("total_docs", 0),
         error=item.error_message or "-",
@@ -717,7 +795,7 @@ async def _cmd_cancel(ns: Namespace, _event: Event) -> str:
     ok, item = await knowledge_service.jobs.cancel_job(ns.job_id)
     if ok:
         return t("reply.job_cancelled", job_id=item.id)
-    return t("reply.job_not_cancellable", job_id=item.id, status=item.status)
+    return t("reply.job_not_cancellable", job_id=item.id, status=_localize_status(item.status))
 
 
 @subcommand("models", help_key="cmd.models.help")
@@ -811,7 +889,7 @@ async def _cmd_editor_list(_ns: Namespace, _event: Event) -> str:
             t(
                 "reply.editors_item",
                 user_id=item.user_id,
-                role=item.role,
+                role=_localize_role(item.role),
                 granted_by=item.granted_by or "-",
             )
         )

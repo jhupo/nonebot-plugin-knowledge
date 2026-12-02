@@ -158,5 +158,18 @@ async def test_multi_kb_hybrid_search_degradation_and_reindex(tmp_path: Path) ->
     assert "missing required arguments: slug" in err_help
     assert "/kb create <slug>" in err_help
 
+    unknown_help = format_parse_exit(
+        ParserExit(status=2, message="kb: error: invalid choice: 'demo' (choose from 'list')"),
+        ["demo"],
+    )
+    assert "Unknown subcommand: 'demo'" in unknown_help
+    assert "choose from" not in unknown_help
+
+    typo_help = format_parse_exit(
+        ParserExit(status=2, message="kb: error: invalid choice: 'serch' (choose from 'list')"),
+        ["serch"],
+    )
+    assert "search" in typo_help
+
     # 10. Clean shutdown.
     await knowledge_service.shutdown()

@@ -27,6 +27,8 @@ from .ingest import (
     get_supported_extensions,
     infer_extension,
     parse_document_blocks,
+    prepare_prebuilt_chunks,
+    resolve_chunk_bounds,
     serialize_blocks,
 )
 from .schemas import JobInfo
@@ -401,21 +403,22 @@ class JobRunner:
             return 0
 
         snapshot = ver.config_snapshot_json or {}
-        max_tokens = int(
-            snapshot.get("chunk_max_tokens") or kb.chunk_max_tokens or emb_cfg.chunk_max_tokens
-        )
-        overlap = int(
-            snapshot.get("chunk_overlap_tokens")
-            if snapshot.get("chunk_overlap_tokens") is not None
-            else (
-                kb.chunk_overlap_tokens
-                if kb.chunk_overlap_tokens is not None
-                else emb_cfg.chunk_overlap_tokens
-            )
+        max_tokens, overlap = resolve_chunk_bounds(
+            snapshot.get("chunk_max_tokens"),
+            kb.chunk_max_tokens,
+            overlap_candidates=(
+                snapshot.get("chunk_overlap_tokens"),
+                kb.chunk_overlap_tokens,
+            ),
+            default_max=emb_cfg.chunk_max_tokens,
+            default_overlap=emb_cfg.chunk_overlap_tokens,
         )
 
         blocks = deserialize_blocks(doc.raw_text)
-        prepared = chunk_blocks(blocks, max_tokens=max_tokens, overlap_tokens=overlap)
+        if doc.source_type == "chunks":
+            prepared = prepare_prebuilt_chunks(blocks)
+        else:
+            prepared = chunk_blocks(blocks, max_tokens=max_tokens, overlap_tokens=overlap)
         if not prepared:
             return 0
 
@@ -557,6 +560,7 @@ class JobRunner:
             sync_root = Path(job.payload_json["sync_dir"])
             kb_id = kb.id
             kb_slug = kb.slug
+            kb_delimiter = kb.chunk_delimiter
 
         supported = get_supported_extensions()
         discovered: dict[str, Path] = {}
@@ -609,7 +613,9 @@ class JobRunner:
                 continue
 
             ext = infer_extension(file_path.name)
-            blocks = parse_document_blocks(raw_bytes, ext=ext, title=file_path.name)
+            blocks = parse_document_blocks(
+                raw_bytes, ext=ext, title=file_path.name, delimiter=kb_delimiter
+            )
             await svc.upsert_parsed_document(
                 kb_slug,
                 title=file_path.name,

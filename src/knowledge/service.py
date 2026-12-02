@@ -20,17 +20,21 @@ from .exceptions import (
     EmbedderConfigError,
     EmbedderUnavailableError,
     EmbeddingValidationError,
+    EmptyDocumentError,
     InvalidOperationError,
     KBAlreadyExistsError,
     KBArchivedError,
     KBNotFoundError,
 )
 from .ingest import (
+    ParsedBlock,
     chunk_blocks,
     compute_sha256,
     deserialize_blocks,
     infer_extension,
     parse_document_blocks,
+    prepare_prebuilt_chunks,
+    resolve_chunk_bounds,
     segment_for_fts,
     serialize_blocks,
 )
@@ -134,6 +138,7 @@ class KnowledgeService:
             active_dimension=active_dim,
             chunk_max_tokens=kb.chunk_max_tokens,
             chunk_overlap_tokens=kb.chunk_overlap_tokens,
+            chunk_delimiter=kb.chunk_delimiter,
             sync_dir=kb.sync_dir,
             metadata=dict(kb.metadata_json or {}),
             doc_revision=kb.doc_revision,
@@ -152,6 +157,7 @@ class KnowledgeService:
         embedder: str | None = None,
         chunk_max_tokens: int | None = None,
         chunk_overlap_tokens: int | None = None,
+        chunk_delimiter: str | None = None,
         sync_dir: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> KBInfo:
@@ -190,6 +196,7 @@ class KnowledgeService:
                 embedder_profile=profile_key,
                 chunk_max_tokens=chunk_max_tokens,
                 chunk_overlap_tokens=chunk_overlap_tokens,
+                chunk_delimiter=chunk_delimiter,
                 sync_dir=sync_dir,
                 metadata_json=dict(metadata or {}),
                 doc_revision=0,
@@ -231,6 +238,7 @@ class KnowledgeService:
         description: str | None = None,
         chunk_max_tokens: int | None = None,
         chunk_overlap_tokens: int | None = None,
+        chunk_delimiter: str | None = None,
         sync_dir: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> KBInfo:
@@ -246,6 +254,8 @@ class KnowledgeService:
                 kb.chunk_max_tokens = chunk_max_tokens
             if chunk_overlap_tokens is not None:
                 kb.chunk_overlap_tokens = chunk_overlap_tokens
+            if chunk_delimiter is not None:
+                kb.chunk_delimiter = chunk_delimiter or None
             if sync_dir is not None:
                 kb.sync_dir = sync_dir or None
             if metadata is not None:
@@ -365,12 +375,20 @@ class KnowledgeService:
         source_uri: str | None = None,
         source_type: str = "file",
         doc_format: str | None = None,
+        delimiter: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> DocumentInfo:
+        kb_info = await self.get_kb(kb_slug)
+        if kb_info is None:
+            raise KBNotFoundError(kb_slug)
+        effective_delimiter = delimiter if delimiter is not None else kb_info.chunk_delimiter
+
         raw_bytes, resolved_title, ext, default_uri = await self._load_source_bytes(
             content, title=title, doc_format=doc_format
         )
-        blocks = parse_document_blocks(raw_bytes, ext=ext, title=resolved_title)
+        blocks = parse_document_blocks(
+            raw_bytes, ext=ext, title=resolved_title, delimiter=effective_delimiter
+        )
         sha = compute_sha256(raw_bytes)
         return await self.upsert_parsed_document(
             kb_slug,
@@ -380,6 +398,40 @@ class KnowledgeService:
             source_uri=source_uri or default_uri,
             content_sha256=sha,
             serialized_blocks=serialize_blocks(blocks),
+            metadata=metadata,
+        )
+
+    async def add_chunks(
+        self,
+        kb_slug: str,
+        *,
+        title: str,
+        chunks: Sequence[str | ParsedBlock],
+        source_uri: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> DocumentInfo:
+        """Index caller-pre-chunked blocks directly without secondary text splitting."""
+        blocks: list[ParsedBlock] = []
+        for item in chunks:
+            if isinstance(item, ParsedBlock):
+                if item.text.strip():
+                    blocks.append(item)
+            else:
+                text = str(item).strip()
+                if text:
+                    blocks.append(ParsedBlock(text=text))
+        if not blocks:
+            raise EmptyDocumentError(title)
+
+        serialized = serialize_blocks(blocks)
+        return await self.upsert_parsed_document(
+            kb_slug,
+            title=title,
+            ext="chunks",
+            source_type="chunks",
+            source_uri=source_uri or f"chunks://{uuid.uuid4().hex}",
+            content_sha256=compute_sha256(serialized),
+            serialized_blocks=serialized,
             metadata=metadata,
         )
 
@@ -491,20 +543,21 @@ class KnowledgeService:
             )
 
         snapshot = ver.config_snapshot_json or {}
-        max_tokens = int(
-            snapshot.get("chunk_max_tokens") or kb.chunk_max_tokens or emb_cfg.chunk_max_tokens
-        )
-        overlap = int(
-            snapshot.get("chunk_overlap_tokens")
-            if snapshot.get("chunk_overlap_tokens") is not None
-            else (
-                kb.chunk_overlap_tokens
-                if kb.chunk_overlap_tokens is not None
-                else emb_cfg.chunk_overlap_tokens
-            )
+        max_tokens, overlap = resolve_chunk_bounds(
+            snapshot.get("chunk_max_tokens"),
+            kb.chunk_max_tokens,
+            overlap_candidates=(
+                snapshot.get("chunk_overlap_tokens"),
+                kb.chunk_overlap_tokens,
+            ),
+            default_max=emb_cfg.chunk_max_tokens,
+            default_overlap=emb_cfg.chunk_overlap_tokens,
         )
         blocks = deserialize_blocks(doc.raw_text)
-        prepared = chunk_blocks(blocks, max_tokens=max_tokens, overlap_tokens=overlap)
+        if doc.source_type == "chunks":
+            prepared = prepare_prebuilt_chunks(blocks)
+        else:
+            prepared = chunk_blocks(blocks, max_tokens=max_tokens, overlap_tokens=overlap)
         if not prepared:
             return 0
 
@@ -548,6 +601,7 @@ class KnowledgeService:
         content: str | bytes | Path,
         title: str | None = None,
         doc_format: str | None = None,
+        delimiter: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> DocumentInfo:
         async with get_session() as session:
@@ -566,11 +620,14 @@ class KnowledgeService:
             source_uri = doc.source_uri
             source_type = doc.source_type
             existing_title = doc.title
+            effective_delimiter = delimiter if delimiter is not None else kb.chunk_delimiter
 
         raw_bytes, resolved_title, ext, _ = await self._load_source_bytes(
             content, title=title or existing_title, doc_format=doc_format
         )
-        blocks = parse_document_blocks(raw_bytes, ext=ext, title=resolved_title)
+        blocks = parse_document_blocks(
+            raw_bytes, ext=ext, title=resolved_title, delimiter=effective_delimiter
+        )
         sha = compute_sha256(raw_bytes)
         return await self.upsert_parsed_document(
             kb_slug,
@@ -1073,6 +1130,7 @@ class KnowledgeService:
                         "embedder_profile": kb.embedder_profile,
                         "chunk_max_tokens": kb.chunk_max_tokens,
                         "chunk_overlap_tokens": kb.chunk_overlap_tokens,
+                        "chunk_delimiter": kb.chunk_delimiter,
                         "sync_dir": kb.sync_dir,
                         "metadata": kb.metadata_json or {},
                         "documents": [
@@ -1116,6 +1174,7 @@ class KnowledgeService:
                     embedder=profile,
                     chunk_max_tokens=item.get("chunk_max_tokens"),
                     chunk_overlap_tokens=item.get("chunk_overlap_tokens"),
+                    chunk_delimiter=item.get("chunk_delimiter"),
                     sync_dir=item.get("sync_dir"),
                     metadata=item.get("metadata"),
                 )
@@ -1207,6 +1266,7 @@ async def create_kb(
     embedder: str | None = None,
     chunk_max_tokens: int | None = None,
     chunk_overlap_tokens: int | None = None,
+    chunk_delimiter: str | None = None,
     sync_dir: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> KBInfo:
@@ -1217,6 +1277,7 @@ async def create_kb(
         embedder=embedder,
         chunk_max_tokens=chunk_max_tokens,
         chunk_overlap_tokens=chunk_overlap_tokens,
+        chunk_delimiter=chunk_delimiter,
         sync_dir=sync_dir,
         metadata=metadata,
     )
@@ -1244,6 +1305,7 @@ async def update_kb(
     description: str | None = None,
     chunk_max_tokens: int | None = None,
     chunk_overlap_tokens: int | None = None,
+    chunk_delimiter: str | None = None,
     sync_dir: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> KBInfo:
@@ -1253,6 +1315,7 @@ async def update_kb(
         description=description,
         chunk_max_tokens=chunk_max_tokens,
         chunk_overlap_tokens=chunk_overlap_tokens,
+        chunk_delimiter=chunk_delimiter,
         sync_dir=sync_dir,
         metadata=metadata,
     )
@@ -1269,6 +1332,7 @@ async def add_document(
     title: str | None = None,
     source_uri: str | None = None,
     doc_format: str | None = None,
+    delimiter: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> DocumentInfo:
     return await knowledge_service.add_document(
@@ -1277,6 +1341,24 @@ async def add_document(
         title=title,
         source_uri=source_uri,
         doc_format=doc_format,
+        delimiter=delimiter,
+        metadata=metadata,
+    )
+
+
+async def add_chunks(
+    kb_slug: str,
+    *,
+    title: str,
+    chunks: Sequence[str | ParsedBlock],
+    source_uri: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> DocumentInfo:
+    return await knowledge_service.add_chunks(
+        kb_slug,
+        title=title,
+        chunks=chunks,
+        source_uri=source_uri,
         metadata=metadata,
     )
 
@@ -1288,6 +1370,7 @@ async def update_document(
     content: str | bytes | Path,
     title: str | None = None,
     doc_format: str | None = None,
+    delimiter: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> DocumentInfo:
     return await knowledge_service.update_document(
@@ -1296,6 +1379,7 @@ async def update_document(
         content=content,
         title=title,
         doc_format=doc_format,
+        delimiter=delimiter,
         metadata=metadata,
     )
 

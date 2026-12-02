@@ -20,7 +20,7 @@ __plugin_meta__ = PluginMetadata(
 from . import commands as _commands  # noqa: E402, F401
 from .commands import set_permission_checker  # noqa: E402
 from .embeddings.base import register_embedder_provider  # noqa: E402
-from .ingest import register_document_parser  # noqa: E402
+from .ingest import ParsedBlock, register_document_parser  # noqa: E402
 from .schemas import (  # noqa: E402
     ChunkHit,
     ChunkInfo,
@@ -34,6 +34,7 @@ from .schemas import (  # noqa: E402
     SearchResult,
 )
 from .service import (  # noqa: E402
+    add_chunks,
     add_document,
     cancel_job,
     create_kb,
@@ -83,7 +84,9 @@ __all__ = [
     "IndexVersionInfo",
     "JobInfo",
     "KBInfo",
+    "ParsedBlock",
     "SearchResult",
+    "add_chunks",
     "add_document",
     "cancel_job",
     "create_kb",

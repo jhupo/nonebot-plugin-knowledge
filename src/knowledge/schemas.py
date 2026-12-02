@@ -29,6 +29,7 @@ class KBInfo(BaseModel):
     active_dimension: int | None = None
     chunk_max_tokens: int | None = None
     chunk_overlap_tokens: int | None = None
+    chunk_delimiter: str | None = None
     sync_dir: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     doc_revision: int = 0

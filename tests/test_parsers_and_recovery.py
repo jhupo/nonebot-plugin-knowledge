@@ -14,7 +14,7 @@ from knowledge.commands import (
     set_permission_checker,
 )
 from knowledge.exceptions import EmptyDocumentError, PermissionDeniedError
-from knowledge.ingest import parse_document_blocks
+from knowledge.ingest import chunk_blocks, parse_document_blocks
 
 
 class DummyAdapter(Adapter):
@@ -84,6 +84,26 @@ def test_empty_document_raises_structured_error() -> None:
     with pytest.raises(EmptyDocumentError) as exc_info:
         parse_document_blocks(b"   \n\n  ", ext="txt", title="blank.txt")
     assert exc_info.value.code == "empty_document"
+
+
+def test_markdown_hr_splitting_and_utf8_safe_chunking() -> None:
+    # Build multi-byte UTF-8 CJK text via UTF-8 hex to keep test source pure ASCII.
+    cjk_phrase = bytes.fromhex("e9a9b1e58aa8e5ae89e8a385e5a4b1e8b4a5").decode("utf-8")
+    md_text = (
+        f"```\n* {cjk_phrase} 1-5 *\n"
+        + (f"{cjk_phrase} " * 40)
+        + "\n```\n---\n```\n* Error 2-3-2 *\nCheck network connection.\n```"
+    )
+    blocks = parse_document_blocks(md_text.encode("utf-8"), ext="md", title="faq.md")
+    assert len(blocks) == 2
+    assert blocks[0].section_path == f"{cjk_phrase} 1-5"
+    assert blocks[1].section_path == "Error 2-3-2"
+    assert "```" not in blocks[0].text
+
+    chunks = chunk_blocks(blocks, max_tokens=40, overlap_tokens=10)
+    assert len(chunks) >= 3
+    for chunk in chunks:
+        assert "\ufffd" not in chunk.content
 
 
 async def test_failed_reindex_preserves_old_index_and_import_roundtrip(tmp_path: Path) -> None:
@@ -168,3 +188,46 @@ async def test_subcommand_role_permissions_and_custom_checker() -> None:
             await authorize_subcommand(bot, DummyEvent(user_id="vip"), ns_delete)
     finally:
         set_permission_checker(None)
+
+
+async def test_custom_delimiter_and_prebuilt_chunks_preserve_boundaries() -> None:
+    await kb.create_kb("faq", name="FAQ", embedder="emb8", chunk_delimiter="===END===")
+
+    # 1. Custom KB-level delimiter splits arbitrary document structure cleanly.
+    doc_delim = await kb.add_document(
+        "faq",
+        title="custom_faq.txt",
+        content=(
+            "Q: Reset password\nA: Visit portal.example.com/reset"
+            "===END==="
+            "Q: Request GPU quota\nA: File a ticket under Infra."
+        ),
+    )
+    assert doc_delim.chunk_count == 2
+
+    res_gpu = await kb.search("GPU quota ticket", kb="faq", top_k=2)
+    assert res_gpu.hits
+    assert "GPU quota" in res_gpu.hits[0].content
+
+    # 2. Pre-chunked ingestion via add_chunks never re-splits even across model reindex.
+    long_qa = "Q: Billing cycle\nA: " + ("Monthly invoice on the 1st. " * 25)
+    doc_pre = await kb.add_chunks(
+        "faq",
+        title="structured_qa",
+        chunks=[
+            kb.ParsedBlock(text=long_qa, section_path="Billing"),
+            "Q: Refund window\nA: Within 14 calendar days.",
+        ],
+    )
+    assert doc_pre.chunk_count == 2
+
+    # Switch embedder from emb8 -> emb16 and verify prebuilt chunk count remains 2.
+    job = await kb.reindex_kb("faq", embedder="emb16", wait=True)
+    assert job.status == "succeeded"
+
+    docs = await kb.list_documents("faq")
+    pre_info = next(d for d in docs if d.id == doc_pre.id)
+    assert pre_info.chunk_count == 2
+    res_bill = await kb.search("Monthly invoice billing", kb="faq", top_k=2)
+    assert res_bill.hits
+    assert res_bill.hits[0].section_path == "Billing"
