@@ -32,7 +32,7 @@ jobs:
           uv pip install -e ".[sqlite,dev]" ruff
 
       - name: Lint with ruff
-        run: uv run ruff check src tests
+        run: .venv/bin/ruff check src tests
 
       - name: Run pytest
-        run: uv run pytest -v
+        run: .venv/bin/pytest -v

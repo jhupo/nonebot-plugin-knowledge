@@ -4,6 +4,7 @@ from nonebot import require
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.util import await_only
 
 require("nonebot_plugin_orm")
 
@@ -48,13 +49,16 @@ class SqliteStorageBackend(StorageBackend):
 
         @event.listens_for(sync_engine, "connect")
         def _on_connect(dbapi_conn: Any, _record: Any) -> None:
-            if hasattr(dbapi_conn, "await_") and hasattr(dbapi_conn, "_connection"):
-                aio_conn = dbapi_conn._connection
-                dbapi_conn.await_(aio_conn.enable_load_extension(True))
+            aio_conn = getattr(dbapi_conn, "driver_connection", None) or getattr(
+                dbapi_conn, "_connection", None
+            )
+            if aio_conn is not None and hasattr(aio_conn, "enable_load_extension"):
+                await_fn = getattr(dbapi_conn, "await_", await_only)
+                await_fn(aio_conn.enable_load_extension(True))
                 try:
-                    dbapi_conn.await_(aio_conn.load_extension(ext_path))
+                    await_fn(aio_conn.load_extension(ext_path))
                 finally:
-                    dbapi_conn.await_(aio_conn.enable_load_extension(False))
+                    await_fn(aio_conn.enable_load_extension(False))
             else:
                 dbapi_conn.enable_load_extension(True)
                 try:
