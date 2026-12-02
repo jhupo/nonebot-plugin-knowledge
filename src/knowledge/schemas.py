@@ -112,10 +112,3 @@ class HealthCheckResult(BaseModel):
     storage_detail: str
     embedders: list[EmbedderCheckResult] = Field(default_factory=list)
     kb_status: KBInfo | None = None
-
-
-class EditorGrantInfo(BaseModel):
-    user_id: str
-    role: str
-    granted_by: str
-    created_at: datetime

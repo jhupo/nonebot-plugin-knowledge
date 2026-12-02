@@ -2,7 +2,9 @@ import ast
 import json
 from pathlib import Path
 
-from knowledge.i18n import I18nManager
+from tarina import lang
+
+from knowledge.i18n import t
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG_DIR = ROOT / "src" / "knowledge"
@@ -37,7 +39,7 @@ def test_all_python_sources_are_pure_ascii() -> None:
 
 def test_locale_key_parity() -> None:
     locales_dir = PKG_DIR / "locales"
-    en_data = json.loads((locales_dir / "en.json").read_text(encoding="utf-8"))
+    en_data = json.loads((locales_dir / "en-US.json").read_text(encoding="utf-8"))
     zh_data = json.loads((locales_dir / "zh-CN.json").read_text(encoding="utf-8"))
 
     en_keys = _flatten_keys(en_data)
@@ -45,16 +47,16 @@ def test_locale_key_parity() -> None:
     assert en_keys == zh_keys, f"Key mismatch: en-zh={en_keys - zh_keys}, zh-en={zh_keys - en_keys}"
 
 
-def test_i18n_fallback_and_custom_override(tmp_path: Path) -> None:
-    override_file = tmp_path / "en.json"
-    override_file.write_text(
-        json.dumps({"reply": {"kb_list_empty": "Custom empty list"}}),
-        encoding="utf-8",
-    )
-    mgr = I18nManager(default_locale="en", custom_dir=tmp_path)
-    assert mgr.t("reply.kb_list_empty") == "Custom empty list"
-    assert mgr.t("error.kb_not_found", slug="it") == "Knowledge base 'it' does not exist."
-    # Unknown locale falls back cleanly to English.
-    assert mgr.t("error.kb_not_found", locale="fr-FR", slug="hr") == (
-        "Knowledge base 'hr' does not exist."
-    )
+def test_tarina_lang_locale_switching() -> None:
+    en_msg = t("error.kb_not_found", locale="en-US", slug="it")
+    zh_msg = t("error.kb_not_found", locale="zh-CN", slug="it")
+    assert "does not exist" in en_msg
+    assert en_msg != zh_msg
+    assert "en-US" in lang.locales and "zh-CN" in lang.locales
+
+
+def test_uniperm_nodes_registered() -> None:
+    import uniperm
+
+    names = {spec.node for spec in uniperm.list_nodes("knowledge")}
+    assert names == {"knowledge.admin", "knowledge.read", "knowledge.write"}

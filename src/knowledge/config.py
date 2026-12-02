@@ -1,4 +1,3 @@
-from pathlib import Path
 from typing import Any
 
 from nonebot import get_plugin_config
@@ -38,9 +37,8 @@ class Config(BaseModel):
     knowledge_embedder: EmbedderConfig | None = None
     knowledge_embedders: dict[str, EmbedderConfig] = Field(default_factory=dict)
     knowledge_default_embedder: str | None = None
-    knowledge_locale: str = "zh-CN"
-    knowledge_locale_dir: Path | None = None
     knowledge_rrf_k: int = Field(default=60, ge=1)
+    knowledge_reply_max_bytes: int = Field(default=3500, ge=0)
 
     @model_validator(mode="after")
     def _normalize_profiles(self) -> "Config":

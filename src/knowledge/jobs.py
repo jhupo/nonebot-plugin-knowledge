@@ -3,14 +3,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from nonebot import require
-from sqlalchemy import delete, func, select
+from nonebot import logger, require
+from sqlalchemy import func, select
 
 require("nonebot_plugin_orm")
 
 from nonebot_plugin_orm import get_session
 
-from .config import Config, EmbedderConfig
+from .config import Config
 from .embeddings.base import EmbedderManager
 from .exceptions import (
     EmbedderConfigError,
@@ -21,19 +21,16 @@ from .exceptions import (
     KBNotFoundError,
 )
 from .ingest import (
-    chunk_blocks,
     compute_sha256,
-    deserialize_blocks,
     get_supported_extensions,
     infer_extension,
     parse_document_blocks,
-    prepare_prebuilt_chunks,
-    resolve_chunk_bounds,
     serialize_blocks,
 )
 from .schemas import JobInfo
+from .services.document import DocumentService
 from .storage.base import resolve_storage_backend
-from .storage.models import Chunk, Document, IndexVersion, Job, KnowledgeBase, utcnow
+from .storage.models import Document, IndexVersion, Job, KnowledgeBase, utcnow
 
 
 def _new_job_id() -> str:
@@ -58,9 +55,15 @@ def _to_job_info(job: Job, kb_slug: str) -> JobInfo:
 class JobRunner:
     """Manages per-KB serialized background write jobs with checkpoint recovery."""
 
-    def __init__(self, config: Config, embedders: EmbedderManager) -> None:
+    def __init__(
+        self,
+        config: Config,
+        embedders: EmbedderManager,
+        documents: DocumentService,
+    ) -> None:
         self._config = config
         self._embedders = embedders
+        self._documents = documents
         self._kb_locks: dict[int, asyncio.Lock] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_flags: set[str] = set()
@@ -335,16 +338,24 @@ class JobRunner:
                     job.status = "running"
                     await session.commit()
 
+                logger.info(
+                    f"[knowledge] starting job id='{job_id}' type='{job_type}' kb_id={kb_id}"
+                )
                 if job_type == "reindex":
                     await self._execute_reindex(job_id)
                 elif job_type == "sync":
                     await self._execute_sync(job_id)
                 else:
                     raise InvalidOperationError(f"Unsupported job type '{job_type}'")
+                logger.info(f"[knowledge] job id='{job_id}' type='{job_type}' succeeded")
             except asyncio.CancelledError:
+                logger.info(f"[knowledge] job id='{job_id}' type='{job_type}' cancelled")
                 await self._mark_job_terminal(job_id, "cancelled", None)
                 raise
             except Exception as exc:
+                logger.opt(exception=exc).error(
+                    f"[knowledge] job id='{job_id}' type='{job_type}' failed: {exc}"
+                )
                 await self._mark_job_terminal(job_id, "failed", str(exc))
 
     async def _mark_job_terminal(
@@ -368,103 +379,15 @@ class JobRunner:
                         await backend.drop_index_version_storage(session, ver.id)
             await session.commit()
 
-    async def _index_document_for_version(
-        self,
-        session: Any,
-        *,
-        kb: KnowledgeBase,
-        doc: Document,
-        ver: IndexVersion,
-        emb_cfg: EmbedderConfig,
-    ) -> int:
-        backend = await resolve_storage_backend()
-        old_chunk_ids = list(
-            (
-                await session.scalars(
-                    select(Chunk.id).where(
-                        Chunk.doc_id == doc.id,
-                        Chunk.index_version_id == ver.id,
-                    )
-                )
-            ).all()
-        )
-        if old_chunk_ids:
-            await backend.delete_chunk_indexes(
-                session, index_version_id=ver.id, chunk_ids=old_chunk_ids
-            )
-            await session.execute(
-                delete(Chunk).where(
-                    Chunk.doc_id == doc.id,
-                    Chunk.index_version_id == ver.id,
-                )
-            )
-
-        if doc.status != "active":
-            return 0
-
-        snapshot = ver.config_snapshot_json or {}
-        max_tokens, overlap = resolve_chunk_bounds(
-            snapshot.get("chunk_max_tokens"),
-            kb.chunk_max_tokens,
-            overlap_candidates=(
-                snapshot.get("chunk_overlap_tokens"),
-                kb.chunk_overlap_tokens,
-            ),
-            default_max=emb_cfg.chunk_max_tokens,
-            default_overlap=emb_cfg.chunk_overlap_tokens,
-        )
-
-        blocks = deserialize_blocks(doc.raw_text)
-        if doc.source_type == "chunks":
-            prepared = prepare_prebuilt_chunks(blocks)
-        else:
-            prepared = chunk_blocks(blocks, max_tokens=max_tokens, overlap_tokens=overlap)
-        if not prepared:
-            return 0
-
-        embedder = self._embedders.get(ver.embedder_profile)
-        vectors = await embedder.embed_documents(
-            [c.content for c in prepared],
-            expected_dim=ver.dimension,
-        )
-
-        db_chunks: list[Chunk] = []
-        for item in prepared:
-            row = Chunk(
-                kb_id=kb.id,
-                index_version_id=ver.id,
-                doc_id=doc.id,
-                ordinal=item.ordinal,
-                section_path=item.section_path,
-                page_no=item.page_no,
-                token_count=item.token_count,
-                content=item.content,
-                segmented_text=item.segmented_text,
-            )
-            session.add(row)
-            db_chunks.append(row)
-
-        await session.flush()
-        index_rows = [
-            (chunk_row.id, chunk_row.segmented_text, vec)
-            for chunk_row, vec in zip(db_chunks, vectors, strict=True)
-        ]
-        await backend.upsert_chunk_indexes(
-            session,
-            kb_id=kb.id,
-            index_version_id=ver.id,
-            dimension=ver.dimension,
-            rows=index_rows,
-        )
-        return len(db_chunks)
-
     async def _execute_reindex(self, job_id: str) -> None:
         async with get_session() as session:
             job = await session.get(Job, job_id)
-            assert job is not None and job.target_index_version_id is not None
+            if job is None or job.target_index_version_id is None:
+                raise JobNotFoundError(job_id)
             kb = await session.get(KnowledgeBase, job.kb_id)
             ver = await session.get(IndexVersion, job.target_index_version_id)
-            assert kb is not None and ver is not None
+            if kb is None or ver is None:
+                raise InvalidOperationError(f"Reindex target no longer exists for job '{job_id}'")
             kb_id = kb.id
             ver_id = ver.id
             _, emb_cfg = self._config.get_embedder_config(ver.embedder_profile)
@@ -496,9 +419,10 @@ class JobRunner:
                 ver = await session.get(IndexVersion, ver_id)
                 doc = await session.get(Document, doc_id)
                 job = await session.get(Job, job_id)
-                assert kb is not None and ver is not None and job is not None
+                if kb is None or ver is None or job is None:
+                    raise InvalidOperationError(f"Reindex state disappeared for job '{job_id}'")
                 if doc is not None:
-                    await self._index_document_for_version(
+                    await self._documents.index_document_in_session(
                         session, kb=kb, doc=doc, ver=ver, emb_cfg=emb_cfg
                     )
                 done_set.add(doc_id)
@@ -515,7 +439,8 @@ class JobRunner:
                 kb = await session.get(KnowledgeBase, kb_id)
                 ver = await session.get(IndexVersion, ver_id)
                 job = await session.get(Job, job_id)
-                assert kb is not None and ver is not None and job is not None
+                if kb is None or ver is None or job is None:
+                    raise InvalidOperationError(f"Reindex state disappeared for job '{job_id}'")
 
                 if kb.doc_revision != ver.base_doc_revision:
                     current_docs = list(
@@ -526,7 +451,7 @@ class JobRunner:
                         ).all()
                     )
                     for doc in current_docs:
-                        await self._index_document_for_version(
+                        await self._documents.index_document_in_session(
                             session, kb=kb, doc=doc, ver=ver, emb_cfg=emb_cfg
                         )
                     ver.base_doc_revision = kb.doc_revision
@@ -551,12 +476,13 @@ class JobRunner:
         raise InvalidOperationError("Concurrent document updates prevented atomic index switch")
 
     async def _execute_sync(self, job_id: str) -> None:
-        from .service import knowledge_service as svc
         async with get_session() as session:
             job = await session.get(Job, job_id)
-            assert job is not None
+            if job is None:
+                raise JobNotFoundError(job_id)
             kb = await session.get(KnowledgeBase, job.kb_id)
-            assert kb is not None
+            if kb is None:
+                raise KBNotFoundError(str(job.kb_id))
             sync_root = Path(job.payload_json["sync_dir"])
             kb_id = kb.id
             kb_slug = kb.slug
@@ -589,7 +515,8 @@ class JobRunner:
                 doc.source_uri: (doc.id, doc.content_sha256) for doc in existing_docs
             }
             job = await session.get(Job, job_id)
-            assert job is not None
+            if job is None:
+                raise JobNotFoundError(job_id)
             job.checkpoint_json = {
                 "done_docs": 0,
                 "total_docs": len(discovered),
@@ -599,7 +526,7 @@ class JobRunner:
         # Soft-delete files removed from sync directory immediately.
         for uri, (doc_id, _sha) in existing_map.items():
             if uri not in discovered:
-                await svc.remove_document(kb_slug, doc_id)
+                await self._documents.remove_document(kb_slug, doc_id)
 
         processed = 0
         for rel_uri, file_path in discovered.items():
@@ -616,7 +543,7 @@ class JobRunner:
             blocks = parse_document_blocks(
                 raw_bytes, ext=ext, title=file_path.name, delimiter=kb_delimiter
             )
-            await svc.upsert_parsed_document(
+            await self._documents.upsert_parsed_document(
                 kb_slug,
                 title=file_path.name,
                 ext=ext,

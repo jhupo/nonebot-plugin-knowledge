@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies and verify tests
         run: |
           uv venv --python 3.11
-          uv pip install -e ".[sqlite,dev]" ruff
+          uv pip install "nonebot-plugin-uniperm @ https://github.com/jhupo/nonebot-plugin-uniperm/releases/download/v0.1.0/nonebot_plugin_uniperm-0.1.0-py3-none-any.whl" -e ".[sqlite,dev]" ruff
           .venv/bin/ruff check src tests
           .venv/bin/pytest -v
 

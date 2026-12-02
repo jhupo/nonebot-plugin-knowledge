@@ -8,14 +8,8 @@ require("knowledge")
 from nonebot_plugin_orm import init_orm
 
 import knowledge as kb
-from knowledge.commands import (
-    dispatch_subcommand,
-    format_parse_exit,
-    kb_parser,
-    render_main_help,
-    render_subcommand_help,
-)
-from knowledge.service import knowledge_service
+from knowledge.commands import dispatch_arparma, kb_alc
+from knowledge.services import knowledge_service
 from knowledge.storage.base import reset_storage_backend_cache
 
 
@@ -115,61 +109,34 @@ async def test_multi_kb_hybrid_search_degradation_and_reindex(tmp_path: Path) ->
     res_sync_removed = await kb.search("reception desk badge", kb="it", top_k=3)
     assert all("reception desk" not in h.content for h in res_sync_removed.hits)
 
-    # 9. Test /kb shell command parser & dispatch end-to-end.
+    # 9. Test /kb Alconna command parser, help, and dispatch end-to-end.
     dummy_event = DummyEvent()
 
-    ns_list = kb_parser.parse_args(["list"])
-    out_list = await dispatch_subcommand(ns_list, dummy_event)
+    arp_list = kb_alc.parse("/kb list")
+    assert arp_list.matched
+    out_list = await dispatch_arparma(arp_list, dummy_event)
     assert "it" in out_list
 
-    ns_search = kb_parser.parse_args(["search", "it", "WireGuard", "--top-k", "2"])
-    out_search = await dispatch_subcommand(ns_search, dummy_event)
+    arp_search = kb_alc.parse("/kb search it WireGuard --top-k 2")
+    assert arp_search.matched
+    out_search = await dispatch_arparma(arp_search, dummy_event)
     assert "WireGuard" in out_search
 
     archive_path = tmp_path / "backup.json"
-    ns_export = kb_parser.parse_args(["export", str(archive_path)])
-    out_export = await dispatch_subcommand(ns_export, dummy_event)
+    arp_export = kb_alc.parse(f"/kb export {archive_path}")
+    assert arp_export.matched
+    out_export = await dispatch_arparma(arp_export, dummy_event)
     assert archive_path.is_file()
     assert "Exported" in out_export
 
-    ns_check = kb_parser.parse_args(["check", "it"])
-    out_check = await dispatch_subcommand(ns_check, dummy_event)
+    arp_check = kb_alc.parse("/kb check it")
+    assert arp_check.matched
+    out_check = await dispatch_arparma(arp_check, dummy_event)
     assert "sqlite" in out_check.lower()
 
-    # Verify clean formatted help (no raw 'positional arguments:' or '{list,create,...}' dump).
-    from nonebot.exception import ParserExit
-
-    main_help = render_main_help()
-    assert "[Knowledge Bases]" in main_help
-    assert "positional arguments:" not in main_help
-    assert "{list,create" not in main_help
-
-    sub_help = render_subcommand_help("search")
-    assert "/kb search <kbs> <query...>" in sub_help
-    assert "--mode" in sub_help
-
-    err_help = format_parse_exit(
-        ParserExit(
-            status=2,
-            message="kb create: error: the following arguments are required: slug",
-        ),
-        ["create"],
-    )
-    assert "missing required arguments: slug" in err_help
-    assert "/kb create <slug>" in err_help
-
-    unknown_help = format_parse_exit(
-        ParserExit(status=2, message="kb: error: invalid choice: 'demo' (choose from 'list')"),
-        ["demo"],
-    )
-    assert "Unknown subcommand: 'demo'" in unknown_help
-    assert "choose from" not in unknown_help
-
-    typo_help = format_parse_exit(
-        ParserExit(status=2, message="kb: error: invalid choice: 'serch' (choose from 'list')"),
-        ["serch"],
-    )
-    assert "search" in typo_help
+    help_text = kb_alc.get_help()
+    assert "search" in help_text
+    assert "create" in help_text
 
     # 10. Clean shutdown.
     await knowledge_service.shutdown()

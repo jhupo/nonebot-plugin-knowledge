@@ -114,14 +114,3 @@ class StorageCapabilityError(KnowledgeError):
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason, reason=reason)
-
-
-class PermissionDeniedError(KnowledgeError):
-    code = "permission_denied"
-
-    def __init__(self, subcommand: str, required_role: str) -> None:
-        super().__init__(
-            f"Permission denied for '{subcommand}' (requires '{required_role}')",
-            subcommand=subcommand,
-            role=required_role,
-        )

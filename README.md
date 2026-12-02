@@ -56,7 +56,7 @@ nb orm upgrade
 
 ## Commands
 
-All management commands live under `/kb` (localized alias configured in locale JSON, `SUPERUSER` permission):
+All management commands live under `/kb` (protected by `nonebot-plugin-uniperm` nodes `knowledge.read`, `knowledge.write`, and `knowledge.admin`; `SUPERUSER` bypasses by default):
 
 - `/kb list [--all]`
 - `/kb create <slug> [--name ...] [--desc ...] [--embedder ...] [--chunk-tokens ...] [--sync-dir ...]`

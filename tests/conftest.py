@@ -8,6 +8,7 @@ import nonebot
 _TMP_ROOT = Path(tempfile.mkdtemp(prefix="nb_kb_pytest_"))
 _DEFAULT_DB_URL = f"sqlite+aiosqlite:///{(_TMP_ROOT / 'default.sqlite3').as_posix()}"
 _KB_DB_URL = f"sqlite+aiosqlite:///{(_TMP_ROOT / 'test_kb.sqlite3').as_posix()}"
+_PERM_DB_URL = f"sqlite+aiosqlite:///{(_TMP_ROOT / 'test_uniperm.sqlite3').as_posix()}"
 
 
 def pytest_configure() -> None:
@@ -17,7 +18,7 @@ def pytest_configure() -> None:
         command_start={"/"},
         alembic_startup_check=False,
         sqlalchemy_database_url=_DEFAULT_DB_URL,
-        sqlalchemy_binds={"knowledge": _KB_DB_URL},
+        sqlalchemy_binds={"knowledge": _KB_DB_URL, "uniperm": _PERM_DB_URL},
         knowledge_default_embedder="emb8",
         knowledge_embedders={
             "emb8": {
@@ -37,10 +38,13 @@ def pytest_configure() -> None:
                 "options": {"mock_dim": 8, "always_fail": True},
             },
         },
-        knowledge_locale="en",
     )
 
     nonebot.load_plugin("knowledge")
+
+    from tarina import lang
+
+    lang.select("en-US")
 
     from knowledge.config import EmbedderConfig
     from knowledge.embeddings.base import (

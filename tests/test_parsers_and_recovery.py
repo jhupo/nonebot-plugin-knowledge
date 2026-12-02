@@ -8,12 +8,15 @@ from nonebot.internal.adapter import Adapter
 
 import knowledge as kb
 from knowledge.commands import (
-    authorize_subcommand,
-    dispatch_subcommand,
-    kb_parser,
-    set_permission_checker,
+    PERM_KB_ADMIN,
+    PERM_KB_READ,
+    PERM_KB_WRITE,
+    dispatch_arparma,
+    finish_text,
+    kb_alc,
+    split_message_by_utf8_bytes,
 )
-from knowledge.exceptions import EmptyDocumentError, PermissionDeniedError
+from knowledge.exceptions import EmptyDocumentError
 from knowledge.ingest import chunk_blocks, parse_document_blocks
 
 
@@ -126,68 +129,37 @@ async def test_failed_reindex_preserves_old_index_and_import_roundtrip(tmp_path:
     assert res.hits
     assert "standby replica" in res.hits[0].content
 
-    # Export, purge KB, then import via /kb command and verify search works again.
+    # Export, purge KB, then import via /kb Alconna command and verify search works again.
     archive = tmp_path / "ops_backup.json"
     dummy = DummyEvent()
 
-    await dispatch_subcommand(kb_parser.parse_args(["export", str(archive)]), dummy)
-    await dispatch_subcommand(kb_parser.parse_args(["delete", "ops", "--purge"]), dummy)
+    await dispatch_arparma(kb_alc.parse(f"/kb export {archive}"), dummy)
+    await dispatch_arparma(kb_alc.parse("/kb delete ops --purge"), dummy)
     assert await kb.get_kb("ops") is None
 
-    out_import = await dispatch_subcommand(kb_parser.parse_args(["import", str(archive)]), dummy)
+    out_import = await dispatch_arparma(kb_alc.parse(f"/kb import {archive}"), dummy)
     assert "Imported" in out_import
     res_restored = await kb.search("standby replica failover", kb="ops", top_k=3)
     assert res_restored.hits
 
 
-async def test_subcommand_role_permissions_and_custom_checker() -> None:
+async def test_uniperm_nodes_and_authorization() -> None:
+    import uniperm
+
+    assert PERM_KB_READ == "knowledge.read"
+    assert PERM_KB_WRITE == "knowledge.write"
+    assert PERM_KB_ADMIN == "knowledge.admin"
+    registered = {spec.node for spec in uniperm.list_nodes("knowledge")}
+    assert registered == {PERM_KB_READ, PERM_KB_WRITE, PERM_KB_ADMIN}
+
     bot = DummyBot()
-    su_event = DummyEvent(user_id="admin1")
-    try:
-        ns_search = kb_parser.parse_args(["search", "ops", "failover"])
-        ns_add = kb_parser.parse_args(["add-text", "ops", "--title", "t1", "body"])
-        ns_delete = kb_parser.parse_args(["delete", "ops"])
-        ns_editor_add = kb_parser.parse_args(["editor-add", "editor1"])
-
-        # Stranger is blocked from all subcommands.
-        with pytest.raises(PermissionDeniedError):
-            await authorize_subcommand(bot, DummyEvent(user_id="stranger"), ns_search)
-
-        # SUPERUSER ("admin1") adds 'editor1' via /kb editor-add command.
-        out_add = await dispatch_subcommand(ns_editor_add, su_event, bot=bot)
-        assert "editor1" in out_add
-
-        out_list = await dispatch_subcommand(
-            kb_parser.parse_args(["editor-list"]), su_event, bot=bot
-        )
-        assert "editor1" in out_list
-
-        # Granted editor can search and add, but cannot delete or grant other editors.
-        await authorize_subcommand(bot, DummyEvent(user_id="editor1"), ns_search)
-        await authorize_subcommand(bot, DummyEvent(user_id="editor1"), ns_add)
-        with pytest.raises(PermissionDeniedError):
-            await authorize_subcommand(bot, DummyEvent(user_id="editor1"), ns_delete)
-        with pytest.raises(PermissionDeniedError):
-            await authorize_subcommand(bot, DummyEvent(user_id="editor1"), ns_editor_add)
-
-        # SUPERUSER revokes 'editor1' via /kb editor-remove -> immediately loses access.
-        out_rm = await dispatch_subcommand(
-            kb_parser.parse_args(["editor-remove", "editor1"]), su_event, bot=bot
-        )
-        assert "editor1" in out_rm
-        with pytest.raises(PermissionDeniedError):
-            await authorize_subcommand(bot, DummyEvent(user_id="editor1"), ns_search)
-
-        # Custom checker overrides default logic cleanly.
-        async def allow_only_custom(_bot, ev, subcmd, _role, _ns) -> bool:
-            return ev.get_user_id() == "vip" and subcmd == "search"
-
-        set_permission_checker(allow_only_custom)
-        await authorize_subcommand(bot, DummyEvent(user_id="vip"), ns_search)
-        with pytest.raises(PermissionDeniedError):
-            await authorize_subcommand(bot, DummyEvent(user_id="vip"), ns_delete)
-    finally:
-        set_permission_checker(None)
+    ev_admin = DummyEvent(user_id="admin1")
+    ev_guest = DummyEvent(user_id="guest1")
+    assert await uniperm.check_perm(bot, ev_admin, PERM_KB_ADMIN) is True
+    assert await uniperm.check_perm(bot, ev_guest, PERM_KB_READ) is False
+    await uniperm.grant_subject("user:test:guest1", PERM_KB_READ)
+    assert await uniperm.check_perm(bot, ev_guest, PERM_KB_READ) is True
+    assert await uniperm.check_perm(bot, ev_guest, PERM_KB_WRITE) is False
 
 
 async def test_custom_delimiter_and_prebuilt_chunks_preserve_boundaries() -> None:
@@ -279,9 +251,96 @@ async def test_multi_chunk_section_expansion_returns_complete_answer() -> None:
     assert merged.count("1. Disable third-party security software") == 1
     assert "Driver Error 2-3-2" not in merged
 
-    cmd_out = await dispatch_subcommand(
-        kb_parser.parse_args(["search", "troubleshoot", "Driver", "Error", "1-5", "--top-k", "1"]),
+    cmd_out = await dispatch_arparma(
+        kb_alc.parse("/kb search troubleshoot Driver Error 1-5 --top-k 1"),
         DummyEvent(),
     )
     assert "4. Contact support with setup logs" in cmd_out
     assert "..." not in cmd_out
+
+
+async def test_overlap_zero_repeated_lines_preserved_via_raw_section() -> None:
+    await kb.create_kb(
+        "repeat_kb",
+        name="Repeat Test",
+        embedder="emb8",
+        chunk_max_tokens=70,
+        chunk_overlap_tokens=0,
+    )
+    repeated_line = "Verify kernel driver signature status before retry."
+    body = "# Repeat Check\n" + "\n".join([repeated_line] * 19)
+    doc = await kb.add_document("repeat_kb", title="repeat.md", content=body)
+    assert doc.chunk_count >= 3
+
+    res = await kb.search("Verify kernel driver signature", kb="repeat_kb", top_k=1)
+    assert len(res.hits) == 1
+    assert res.hits[0].content.count(repeated_line) == 19
+
+
+async def test_same_heading_across_adjacent_pages_does_not_bleed() -> None:
+    await kb.create_kb("paged_kb", name="Paged Manual", embedder="emb8")
+    await kb.add_chunks(
+        "paged_kb",
+        title="manual.pdf",
+        chunks=[
+            kb.ParsedBlock(
+                text="Alpha page one intro about turbine calibration.",
+                section_path="Chapter 1",
+                page_no=1,
+            ),
+            kb.ParsedBlock(
+                text="Alpha page one conclusion step.",
+                section_path="Chapter 1",
+                page_no=1,
+            ),
+            kb.ParsedBlock(
+                text="Beta page two cooling system checklist.",
+                section_path="Chapter 1",
+                page_no=2,
+            ),
+        ],
+    )
+
+    res = await kb.search("turbine calibration", kb="paged_kb", top_k=1)
+    assert len(res.hits) == 1
+    hit = res.hits[0]
+    assert hit.page_no == 1
+    assert "Alpha page one intro" in hit.content
+    assert "Alpha page one conclusion step." in hit.content
+    assert "Beta page two" not in hit.content
+
+
+async def test_utf8_byte_split_and_chunked_matcher_delivery() -> None:
+    cjk_word = bytes.fromhex("e9a9b1e58aa8e5ae89e8a385e5a4b1e8b4a5").decode("utf-8")
+    long_reply = "\n\n".join(f"[{i}] {cjk_word} " + ("detail " * 8) for i in range(1, 6))
+    parts = split_message_by_utf8_bytes(long_reply, max_bytes=160)
+    assert len(parts) >= 3
+    for part in parts:
+        assert len(part.encode("utf-8")) <= 160
+        assert "\ufffd" not in part
+    assert "[1]" in parts[0]
+    assert "[5]" in parts[-1]
+
+    class RecordingMatcher:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+            self.finished: list[str] = []
+
+        async def send(self, message: str) -> None:
+            self.sent.append(message)
+
+        async def finish(self, message: str) -> None:
+            self.finished.append(message)
+
+    from knowledge.config import plugin_config
+
+    prev_limit = plugin_config.knowledge_reply_max_bytes
+    plugin_config.knowledge_reply_max_bytes = 160
+    try:
+        matcher = RecordingMatcher()
+        await finish_text(matcher, long_reply)  # type: ignore[arg-type]
+        assert len(matcher.sent) >= 2
+        assert len(matcher.finished) == 1
+        assert all(len(m.encode("utf-8")) <= 160 for m in [*matcher.sent, *matcher.finished])
+    finally:
+        plugin_config.knowledge_reply_max_bytes = prev_limit

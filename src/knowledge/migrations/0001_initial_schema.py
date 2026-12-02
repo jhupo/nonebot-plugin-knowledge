@@ -185,27 +185,10 @@ def upgrade(name: str = "") -> None:
     )
     op.create_index("idx_kb_job_scope", "nonebot_plugin_knowledge_job", ["kb_id", "status"])
 
-    op.create_table(
-        "nonebot_plugin_knowledge_role_grant",
-        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
-        sa.Column("user_id", sa.String(length=128), nullable=False),
-        sa.Column("role", sa.String(length=32), nullable=False),
-        sa.Column("granted_by", sa.String(length=128), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.PrimaryKeyConstraint("id", name=op.f("pk_nonebot_plugin_knowledge_role_grant")),
-    )
-    op.create_index(
-        op.f("ix_nonebot_plugin_knowledge_role_grant_user_id"),
-        "nonebot_plugin_knowledge_role_grant",
-        ["user_id"],
-        unique=True,
-    )
-
 
 def downgrade(name: str = "") -> None:
     if not _is_target_bind(name):
         return
-    op.drop_table("nonebot_plugin_knowledge_role_grant")
     op.drop_table("nonebot_plugin_knowledge_job")
     op.drop_table("nonebot_plugin_knowledge_chunk")
     op.drop_table("nonebot_plugin_knowledge_index_version")

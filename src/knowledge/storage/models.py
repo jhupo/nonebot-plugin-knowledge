@@ -140,15 +140,3 @@ class Job(Model):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
-
-
-class RoleGrant(Model):
-    __tablename__ = "nonebot_plugin_knowledge_role_grant"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
-    role: Mapped[str] = mapped_column(String(32), default="editor", nullable=False)
-    granted_by: Mapped[str] = mapped_column(String(128), default="", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
-    )

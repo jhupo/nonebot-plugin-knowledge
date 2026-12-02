@@ -3,9 +3,11 @@ from nonebot.plugin import PluginMetadata
 
 require("nonebot_plugin_orm")
 require("nonebot_plugin_localstore")
+require("nonebot_plugin_alconna")
+require("uniperm")
 
 from .config import Config, EmbedderConfig, plugin_config
-from .i18n import i18n, t
+from .i18n import t
 
 __plugin_meta__ = PluginMetadata(
     name=t("plugin.name"),
@@ -18,14 +20,19 @@ __plugin_meta__ = PluginMetadata(
 )
 
 from . import commands as _commands  # noqa: E402, F401
-from .commands import set_permission_checker  # noqa: E402
+from .commands import (  # noqa: E402
+    PERM_KB_ADMIN,
+    PERM_KB_READ,
+    PERM_KB_WRITE,
+    kb_alc,
+    kb_cmd,
+)
 from .embeddings.base import register_embedder_provider  # noqa: E402
 from .ingest import ParsedBlock, register_document_parser  # noqa: E402
 from .schemas import (  # noqa: E402
     ChunkHit,
     ChunkInfo,
     DocumentInfo,
-    EditorGrantInfo,
     EmbedderCheckResult,
     HealthCheckResult,
     IndexVersionInfo,
@@ -33,7 +40,7 @@ from .schemas import (  # noqa: E402
     KBInfo,
     SearchResult,
 )
-from .service import (  # noqa: E402
+from .services import (  # noqa: E402
     add_chunks,
     add_document,
     cancel_job,
@@ -43,16 +50,13 @@ from .service import (  # noqa: E402
     get_document,
     get_job,
     get_kb,
-    grant_editor,
     knowledge_service,
     list_documents,
-    list_editors,
     list_jobs,
     list_kbs,
     reindex_kb,
     remove_document,
     retry_job,
-    revoke_editor,
     search,
     sync_kb_directory,
     update_document,
@@ -77,13 +81,15 @@ __all__ = [
     "ChunkInfo",
     "Config",
     "DocumentInfo",
-    "EditorGrantInfo",
     "EmbedderCheckResult",
     "EmbedderConfig",
     "HealthCheckResult",
     "IndexVersionInfo",
     "JobInfo",
     "KBInfo",
+    "PERM_KB_ADMIN",
+    "PERM_KB_READ",
+    "PERM_KB_WRITE",
     "ParsedBlock",
     "SearchResult",
     "add_chunks",
@@ -95,11 +101,10 @@ __all__ = [
     "get_document",
     "get_job",
     "get_kb",
-    "grant_editor",
-    "i18n",
+    "kb_alc",
+    "kb_cmd",
     "knowledge_service",
     "list_documents",
-    "list_editors",
     "list_jobs",
     "list_kbs",
     "plugin_config",
@@ -108,9 +113,7 @@ __all__ = [
     "reindex_kb",
     "remove_document",
     "retry_job",
-    "revoke_editor",
     "search",
-    "set_permission_checker",
     "sync_kb_directory",
     "t",
     "update_document",

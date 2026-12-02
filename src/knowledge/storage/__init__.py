@@ -5,7 +5,7 @@ from .base import (
     get_plugin_engine,
     resolve_storage_backend,
 )
-from .models import Chunk, Document, IndexVersion, Job, KnowledgeBase, RoleGrant
+from .models import Chunk, Document, IndexVersion, Job, KnowledgeBase
 from .postgres import PostgresStorageBackend
 from .sqlite import SqliteStorageBackend
 
@@ -16,7 +16,6 @@ __all__ = [
     "Job",
     "KnowledgeBase",
     "PostgresStorageBackend",
-    "RoleGrant",
     "ScoredChunkId",
     "SqliteStorageBackend",
     "StorageBackend",
