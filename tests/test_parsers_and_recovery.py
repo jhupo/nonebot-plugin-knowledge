@@ -231,3 +231,57 @@ async def test_custom_delimiter_and_prebuilt_chunks_preserve_boundaries() -> Non
     res_bill = await kb.search("Monthly invoice billing", kb="faq", top_k=2)
     assert res_bill.hits
     assert res_bill.hits[0].section_path == "Billing"
+
+
+async def test_multi_chunk_section_expansion_returns_complete_answer() -> None:
+    await kb.create_kb(
+        "troubleshoot",
+        name="Troubleshooting",
+        embedder="emb8",
+        chunk_max_tokens=70,
+        chunk_overlap_tokens=15,
+    )
+    section_doc = (
+        "```\n"
+        "* Driver Error 1-5 *\n"
+        "Possible cause:\n"
+        "Antivirus or Windows Firewall blocked kernel driver registration during setup.\n\n"
+        "Resolution steps:\n"
+        "1. Disable third-party security software and pause Windows Firewall temporarily.\n"
+        "2. Open Control Panel > Programs and uninstall conflicting kernel guards.\n"
+        "3. Reboot Windows completely and run the installer as Administrator.\n"
+        "4. Contact support with setup logs if error 1-5 persists after reboot.\n"
+        "```\n"
+        "---\n"
+        "```\n"
+        "* Driver Error 2-3-2 *\n"
+        "Background download interrupted by unstable network.\n"
+        "```"
+    )
+    doc = await kb.add_document("troubleshoot", title="solutions.md", content=section_doc)
+    # Tight chunk_max_tokens=70 forces the 1-5 section into multiple indexed chunks.
+    assert doc.chunk_count >= 3
+
+    # Raw chunk search (expand_section=False) returns only a single partial chunk.
+    raw_res = await kb.search(
+        "Driver Error 1-5", kb="troubleshoot", top_k=1, expand_section=False
+    )
+    assert len(raw_res.hits) == 1
+    assert "4. Contact support" not in raw_res.hits[0].content
+
+    # Default search (expand_section=True) and /kb search return the entire 1-5 section cleanly.
+    full_res = await kb.search("Driver Error 1-5", kb="troubleshoot", top_k=1)
+    assert len(full_res.hits) == 1
+    merged = full_res.hits[0].content
+    assert "Possible cause:" in merged
+    assert "1. Disable third-party security software" in merged
+    assert "4. Contact support with setup logs" in merged
+    assert merged.count("1. Disable third-party security software") == 1
+    assert "Driver Error 2-3-2" not in merged
+
+    cmd_out = await dispatch_subcommand(
+        kb_parser.parse_args(["search", "troubleshoot", "Driver", "Error", "1-5", "--top-k", "1"]),
+        DummyEvent(),
+    )
+    assert "4. Contact support with setup logs" in cmd_out
+    assert "..." not in cmd_out

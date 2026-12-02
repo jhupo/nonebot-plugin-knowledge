@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nonebot-plugin-knowledge"
-version = "0.1.2"
+version = "0.1.3"
 description = "Adapter-agnostic multi-knowledge-base management and hybrid retrieval plugin for NoneBot2."
 readme = "README.md"
 license = { file = "LICENSE" }

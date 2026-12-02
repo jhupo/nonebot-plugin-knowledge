@@ -19,7 +19,7 @@ class EmbedderConfig(BaseModel):
     doc_prefix: str = ""
     normalize: bool = True
     batch_size: int = Field(default=32, ge=1, le=1024)
-    chunk_max_tokens: int = Field(default=500, ge=64, le=8192)
+    chunk_max_tokens: int = Field(default=800, ge=64, le=8192)
     chunk_overlap_tokens: int = Field(default=64, ge=0, le=2048)
     timeout: float = Field(default=30.0, gt=0)
     headers: dict[str, str] = Field(default_factory=dict)

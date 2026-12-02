@@ -267,8 +267,8 @@ def format_parse_exit(err: ParserExit, argv: list[Any] | None = None) -> str:
 _SNIPPET_FENCE_RE = re.compile(r"^\s*(```+|---+|\*\*\*+)\s*$")
 
 
-def _format_search_snippet(content: str, *, max_chars: int = 260, max_lines: int = 6) -> str:
-    """Clean markdown noise and preserve readable line structure for chat display."""
+def _format_search_snippet(content: str, *, max_chars: int | None = None) -> str:
+    """Clean markdown fence noise while preserving full readable paragraph structure."""
     cleaned_lines: list[str] = []
     prev_blank = False
     for raw_line in content.replace("\r\n", "\n").split("\n"):
@@ -286,16 +286,9 @@ def _format_search_snippet(content: str, *, max_chars: int = 260, max_lines: int
     while cleaned_lines and not cleaned_lines[-1]:
         cleaned_lines.pop()
 
-    truncated = False
-    if len(cleaned_lines) > max_lines:
-        cleaned_lines = cleaned_lines[:max_lines]
-        truncated = True
-
     text = "\n".join(cleaned_lines)
-    if len(text) > max_chars:
+    if max_chars is not None and max_chars > 3 and len(text) > max_chars:
         text = text[: max_chars - 3].rstrip() + "..."
-    elif truncated:
-        text = text.rstrip() + "\n..."
     return text
 
 
@@ -654,6 +647,7 @@ async def _cmd_search(ns: Namespace, _event: Event) -> str:
         kb=ns.kbs,
         top_k=ns.top_k,
         mode=ns.mode,
+        expand_section=True,
     )
     sections: list[str] = []
     if result.degraded_kbs:
