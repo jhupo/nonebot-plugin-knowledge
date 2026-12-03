@@ -2,11 +2,13 @@ from collections.abc import Awaitable, Callable
 
 from arclet.alconna import Arparma
 from nonebot.adapters import Event
+from nonebot.matcher import Matcher
 
 from .definition import (
     PERM_KB_ADMIN,
     PERM_KB_READ,
     PERM_KB_WRITE,
+    format_kb_help,
     kb_alc,
     kb_cmd,
 )
@@ -65,7 +67,13 @@ async def dispatch_arparma(arp: Arparma, event: Event) -> str:
     for name, fn in _EXECUTORS.items():
         if arp.find(name):
             return await fn(arp, event)
-    return kb_alc.get_help()
+    return format_kb_help()
+
+
+@kb_cmd.handle()
+async def _on_kb_help(matcher: Matcher) -> None:
+    """Fallback returning compact grouped help when bare `/kb` is invoked."""
+    await finish_text(matcher, format_kb_help())
 
 
 __all__ = [
@@ -74,6 +82,7 @@ __all__ = [
     "PERM_KB_WRITE",
     "dispatch_arparma",
     "finish_text",
+    "format_kb_help",
     "kb_alc",
     "kb_cmd",
     "split_message_by_utf8_bytes",
