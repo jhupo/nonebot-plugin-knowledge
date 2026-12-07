@@ -63,9 +63,13 @@ from .services import (  # noqa: E402
     update_kb,
 )
 
-from .storage.sqlite import register_sqlite_vec_autoload  # noqa: E402
+from .storage.sqlite import (  # noqa: E402
+    register_alembic_virtual_table_filter,
+    register_sqlite_vec_autoload,
+)
 
 register_sqlite_vec_autoload()
+register_alembic_virtual_table_filter()
 
 driver = get_driver()
 

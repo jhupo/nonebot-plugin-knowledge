@@ -8,13 +8,39 @@ from sqlalchemy.util import await_only
 
 require("nonebot_plugin_orm")
 
-from nonebot_plugin_orm import get_session
+from nonebot_plugin_orm import get_session, plugin_config as orm_plugin_config
 
 from ..exceptions import StorageCapabilityError
 from .base import ScoredChunkId, StorageBackend, exec_plugin_sql
 
 _HOOKED_ENGINES: set[int] = set()
 _VEC_EXT_PATHS: list[str] = []
+_ALEMBIC_FILTER_REGISTERED: list[bool] = []
+_VIRTUAL_TABLE_PREFIXES = (
+    "nonebot_plugin_knowledge_vec_",
+    "nonebot_plugin_knowledge_chunks_fts",
+)
+
+
+def register_alembic_virtual_table_filter() -> None:
+    """Exclude plugin-managed SQLite virtual/shadow tables from Alembic autogenerate reflection."""
+    if _ALEMBIC_FILTER_REGISTERED:
+        return
+    prev = orm_plugin_config.alembic_context.get("include_name")
+
+    def _include_name(
+        name: str | None,
+        type_: str,
+        parent_names: dict[str, Any],
+    ) -> bool:
+        if type_ == "table" and isinstance(name, str) and name.startswith(_VIRTUAL_TABLE_PREFIXES):
+            return False
+        if callable(prev):
+            return bool(prev(name, type_, parent_names))
+        return True
+
+    orm_plugin_config.alembic_context["include_name"] = _include_name
+    _ALEMBIC_FILTER_REGISTERED.append(True)
 
 
 def _load_sqlite_vec(dbapi_conn: Any, ext_path: str) -> None:
