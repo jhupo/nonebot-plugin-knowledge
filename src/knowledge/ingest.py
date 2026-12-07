@@ -1,4 +1,5 @@
 import hashlib
+import csv
 import io
 import json
 import re
@@ -202,11 +203,90 @@ def _parse_pdf(data: bytes, _title: str) -> list[ParsedBlock]:
     return blocks
 
 
+def _clean_cell(value: object) -> str:
+    if value is None:
+        return ""
+    return str(value).replace("\r\n", " ").replace("\n", " ").replace("|", "\\|").strip()
+
+
+def _format_table_blocks(
+    rows: list[list[str]],
+    *,
+    section_path: str,
+    rows_per_block: int = 50,
+) -> list[ParsedBlock]:
+    non_empty = [r for r in rows if any(cell for cell in r)]
+    if not non_empty:
+        return []
+    width = max(len(r) for r in non_empty)
+    padded = [r + [""] * (width - len(r)) for r in non_empty]
+    header = padded[0]
+    body = padded[1:]
+    sep = ["---"] * width
+    header_md = "| " + " | ".join(header) + " |\n| " + " | ".join(sep) + " |"
+    if not body:
+        return [ParsedBlock(text=header_md, section_path=section_path)]
+    blocks: list[ParsedBlock] = []
+    for start in range(0, len(body), rows_per_block):
+        batch = body[start : start + rows_per_block]
+        lines = [header_md, *("| " + " | ".join(r) + " |" for r in batch)]
+        blocks.append(ParsedBlock(text="\n".join(lines), section_path=section_path))
+    return blocks
+
+
+def _parse_csv(data: bytes, title: str) -> list[ParsedBlock]:
+    text = _decode_text_bytes(data).replace("\r\n", "\n")
+    reader = csv.reader(io.StringIO(text))
+    rows = [[_clean_cell(cell) for cell in row] for row in reader]
+    return _format_table_blocks(rows, section_path=title)
+
+
+def _parse_tsv(data: bytes, title: str) -> list[ParsedBlock]:
+    text = _decode_text_bytes(data).replace("\r\n", "\n")
+    reader = csv.reader(io.StringIO(text), delimiter="\t")
+    rows = [[_clean_cell(cell) for cell in row] for row in reader]
+    return _format_table_blocks(rows, section_path=title)
+
+
+def _parse_xlsx(data: bytes, _title: str) -> list[ParsedBlock]:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(data), data_only=True)
+    blocks: list[ParsedBlock] = []
+    try:
+        for sheet in wb.worksheets:
+            merged_values: dict[tuple[int, int], object] = {}
+            for rng in sheet.merged_cells.ranges:
+                top_val = sheet.cell(rng.min_row, rng.min_col).value
+                for r in range(rng.min_row, rng.max_row + 1):
+                    for c in range(rng.min_col, rng.max_col + 1):
+                        merged_values[(r, c)] = top_val
+            rows: list[list[str]] = []
+            for r_idx, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+                cleaned_row = [
+                    _clean_cell(
+                        merged_values[(r_idx, c_idx)]
+                        if (r_idx, c_idx) in merged_values
+                        else val
+                    )
+                    for c_idx, val in enumerate(row, start=1)
+                ]
+                rows.append(cleaned_row)
+            blocks.extend(_format_table_blocks(rows, section_path=sheet.title))
+    finally:
+        wb.close()
+    return blocks
+
+
 register_document_parser("md", _parse_markdown)
 register_document_parser("markdown", _parse_markdown)
 register_document_parser("txt", _parse_txt)
 register_document_parser("docx", _parse_docx)
 register_document_parser("pdf", _parse_pdf)
+register_document_parser("csv", _parse_csv)
+register_document_parser("tsv", _parse_tsv)
+register_document_parser("xlsx", _parse_xlsx)
+register_document_parser("xlsm", _parse_xlsx)
 
 
 def _decode_delimiter(raw: str) -> str:
