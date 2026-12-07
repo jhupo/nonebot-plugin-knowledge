@@ -14,6 +14,45 @@ from ..exceptions import StorageCapabilityError
 from .base import ScoredChunkId, StorageBackend, exec_plugin_sql
 
 _HOOKED_ENGINES: set[int] = set()
+_VEC_EXT_PATHS: list[str] = []
+
+
+def _load_sqlite_vec(dbapi_conn: Any, ext_path: str) -> None:
+    aio_conn = getattr(dbapi_conn, "driver_connection", None) or getattr(
+        dbapi_conn, "_connection", None
+    )
+    if aio_conn is not None and hasattr(aio_conn, "enable_load_extension"):
+        await_fn = getattr(dbapi_conn, "await_", await_only)
+        await_fn(aio_conn.enable_load_extension(True))
+        try:
+            await_fn(aio_conn.load_extension(ext_path))
+        finally:
+            await_fn(aio_conn.enable_load_extension(False))
+    elif hasattr(dbapi_conn, "enable_load_extension"):
+        dbapi_conn.enable_load_extension(True)
+        try:
+            dbapi_conn.load_extension(ext_path)
+        finally:
+            dbapi_conn.enable_load_extension(False)
+
+
+def _on_any_sqlite_connect(dbapi_conn: Any, _record: Any) -> None:
+    if _VEC_EXT_PATHS:
+        _load_sqlite_vec(dbapi_conn, _VEC_EXT_PATHS[0])
+
+
+def register_sqlite_vec_autoload() -> bool:
+    """Register an early SQLAlchemy Engine connect hook so Alembic/ORM can inspect vec0 tables."""
+    if _VEC_EXT_PATHS:
+        return True
+    try:
+        import sqlite_vec
+    except ImportError:
+        return False
+
+    _VEC_EXT_PATHS.append(sqlite_vec.loadable_path())
+    event.listen(Engine, "connect", _on_any_sqlite_connect)
+    return True
 
 
 def _vec_table_name(index_version_id: int) -> str:
@@ -38,34 +77,13 @@ class SqliteStorageBackend(StorageBackend):
         if engine_id in _HOOKED_ENGINES:
             return
 
-        try:
-            import sqlite_vec
-        except ImportError as exc:
+        if not register_sqlite_vec_autoload():
             raise StorageCapabilityError(
                 "sqlite-vec is not installed; install with [sqlite] extra"
-            ) from exc
-
-        ext_path = sqlite_vec.loadable_path()
+            )
 
         @event.listens_for(sync_engine, "connect")
         def _on_connect(dbapi_conn: Any, _record: Any) -> None:
-            aio_conn = getattr(dbapi_conn, "driver_connection", None) or getattr(
-                dbapi_conn, "_connection", None
-            )
-            if aio_conn is not None and hasattr(aio_conn, "enable_load_extension"):
-                await_fn = getattr(dbapi_conn, "await_", await_only)
-                await_fn(aio_conn.enable_load_extension(True))
-                try:
-                    await_fn(aio_conn.load_extension(ext_path))
-                finally:
-                    await_fn(aio_conn.enable_load_extension(False))
-            else:
-                dbapi_conn.enable_load_extension(True)
-                try:
-                    dbapi_conn.load_extension(ext_path)
-                finally:
-                    dbapi_conn.enable_load_extension(False)
-
             cursor = dbapi_conn.cursor()
             try:
                 cursor.execute("PRAGMA journal_mode=WAL")

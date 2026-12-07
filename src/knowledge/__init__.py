@@ -63,6 +63,10 @@ from .services import (  # noqa: E402
     update_kb,
 )
 
+from .storage.sqlite import register_sqlite_vec_autoload  # noqa: E402
+
+register_sqlite_vec_autoload()
+
 driver = get_driver()
 
 
