@@ -234,18 +234,24 @@ def _format_table_blocks(
     return blocks
 
 
-def _parse_csv(data: bytes, title: str) -> list[ParsedBlock]:
+_MAX_XLSX_ROWS = 20_000
+_MAX_XLSX_COLS = 200
+_MAX_XLSX_MERGED_CELLS = 50_000
+
+
+def _parse_delimited(data: bytes, title: str, *, delimiter: str = ",") -> list[ParsedBlock]:
     text = _decode_text_bytes(data).replace("\r\n", "\n")
-    reader = csv.reader(io.StringIO(text))
-    rows = [[_clean_cell(cell) for cell in row] for row in reader]
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    rows = [[_clean_cell(cell) for cell in row[:_MAX_XLSX_COLS]] for _, row in zip(range(_MAX_XLSX_ROWS), reader)]
     return _format_table_blocks(rows, section_path=title)
+
+
+def _parse_csv(data: bytes, title: str) -> list[ParsedBlock]:
+    return _parse_delimited(data, title, delimiter=",")
 
 
 def _parse_tsv(data: bytes, title: str) -> list[ParsedBlock]:
-    text = _decode_text_bytes(data).replace("\r\n", "\n")
-    reader = csv.reader(io.StringIO(text), delimiter="\t")
-    rows = [[_clean_cell(cell) for cell in row] for row in reader]
-    return _format_table_blocks(rows, section_path=title)
+    return _parse_delimited(data, title, delimiter="\t")
 
 
 def _parse_xlsx(data: bytes, _title: str) -> list[ParsedBlock]:
@@ -255,14 +261,30 @@ def _parse_xlsx(data: bytes, _title: str) -> list[ParsedBlock]:
     blocks: list[ParsedBlock] = []
     try:
         for sheet in wb.worksheets:
+            max_r = min(sheet.max_row or 0, _MAX_XLSX_ROWS)
+            max_c = min(sheet.max_column or 0, _MAX_XLSX_COLS)
+            if max_r <= 0 or max_c <= 0:
+                continue
             merged_values: dict[tuple[int, int], object] = {}
+            expanded = 0
             for rng in sheet.merged_cells.ranges:
-                top_val = sheet.cell(rng.min_row, rng.min_col).value
-                for r in range(rng.min_row, rng.max_row + 1):
-                    for c in range(rng.min_col, rng.max_col + 1):
+                r1, c1 = rng.min_row, rng.min_col
+                r2, c2 = min(rng.max_row, max_r), min(rng.max_col, max_c)
+                if r1 > max_r or c1 > max_c:
+                    continue
+                span = (r2 - r1 + 1) * (c2 - c1 + 1)
+                if expanded + span > _MAX_XLSX_MERGED_CELLS:
+                    break
+                top_val = sheet.cell(r1, c1).value
+                for r in range(r1, r2 + 1):
+                    for c in range(c1, c2 + 1):
                         merged_values[(r, c)] = top_val
+                expanded += span
             rows: list[list[str]] = []
-            for r_idx, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+            for r_idx, row in enumerate(
+                sheet.iter_rows(max_row=max_r, max_col=max_c, values_only=True),
+                start=1,
+            ):
                 cleaned_row = [
                     _clean_cell(
                         merged_values[(r_idx, c_idx)]

@@ -18,6 +18,7 @@ _VEC_EXT_PATHS: list[str] = []
 _ALEMBIC_FILTER_REGISTERED: list[bool] = []
 _VIRTUAL_TABLE_PREFIXES = (
     "nonebot_plugin_knowledge_vec_",
+    "nonebot_plugin_knowledge_fts",
     "nonebot_plugin_knowledge_chunks_fts",
 )
 
