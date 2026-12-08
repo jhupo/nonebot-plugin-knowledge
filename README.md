@@ -77,7 +77,7 @@ Each hit includes the stored text, source references within its document, a chun
 
 ## Upgrading from 0.2
 
-Version 0.3 uses the Python API and vector search. Migrate callers of `/kb`, `add_chunks`, the document parser, and keyword or hybrid search to the current API. Pass caller-prepared `ChunkInput` records to `add_document` and use an optional `source_uri` as a document identifier. Structured backups use format version 2.
+Version 0.2.7 uses the Python API and vector search. Migrate callers of `/kb`, `add_chunks`, the document parser, and keyword or hybrid search to the current API. Pass caller-prepared `ChunkInput` records to `add_document` and use an optional `source_uri` as a document identifier. Structured backups use format version 2.
 
 Callers of `reindex_kb` and `check_models` move to `rebuild_kb` and `check_model`. `create_kb` and `rebuild_kb` no longer accept an `embedder` argument, `search` takes `kb_slugs` instead of `kb`, and `get_kb` returns `KnowledgeBaseInfo` without model fields.
 
