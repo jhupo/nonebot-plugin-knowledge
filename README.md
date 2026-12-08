@@ -1,79 +1,96 @@
 # nonebot-plugin-knowledge
 
-Adapter-agnostic multi-knowledge-base management and hybrid retrieval plugin for NoneBot2.
+A NoneBot2 library plugin for managing knowledge bases and retrieving text chunks by vector similarity. Callers provide ordered chunks and handle document processing, authorization, and presentation.
 
-## Features
-
-- **Multi-KB Isolation**: Manage multiple independent knowledge bases (`slug`, `metadata`, per-KB chunk sizes, per-KB embedding profiles, per-KB write job locks).
-- **Dual Database Backends**:
-  - **SQLite**: `FTS5` + per-`IndexVersion` `sqlite-vec` (`vec0`) virtual tables (supports heterogeneous vector dimensions across KBs).
-  - **PostgreSQL**: `tsvector + GIN` + `pgvector` cosine search (with optional per-version partial HNSW index).
-- **Open Embedding Registry**: Built-in `openai_compatible`, `ollama`, and `local` (`sentence-transformers`) providers, auto dimension probing, pass-through headers/options, and `register_embedder_provider()`.
-- **Hybrid Search & Graceful Degradation**: Parallel keyword + vector search with RRF fusion, trigram overlap deduplication, cross-KB search, and automatic keyword fallback when a remote embedder is unavailable.
-- **Standalone i18n**: Pure ASCII/English Python source code with externalizable locale files in `src/knowledge/locales/` (`en.json`, `zh-CN.json`).
-
-## Installation
+## Install
 
 ```bash
-# SQLite deployment
 pip install "nonebot-plugin-knowledge[sqlite]"
-
-# PostgreSQL deployment
+# Or use PostgreSQL with the pgvector extension installed.
 pip install "nonebot-plugin-knowledge[postgres]"
-
-# Add local Sentence-Transformers models if needed
-pip install "nonebot-plugin-knowledge[sqlite,local]"
 ```
 
-## Configuration (`.env`)
-
-Configure only the database bind and embedding model(s) in your host `.env`:
+Load `knowledge` as a NoneBot2 plugin. Configure a database bind in the host environment:
 
 ```dotenv
-SUPERUSERS=["10001"]
-COMMAND_START=["/"]
-
-# Choose SQLite OR PostgreSQL
-SQLALCHEMY_BINDS='{"knowledge": "sqlite+aiosqlite:///data/knowledge.sqlite3"}'
-
-# Single embedder profile
-KNOWLEDGE_EMBEDDER='{
-  "provider": "openai_compatible",
-  "base_url": "https://api.example.com/v1",
-  "api_key": "sk-your-key",
-  "model": "BAAI/bge-m3"
-}'
-
-# Optional locale ("zh-CN" by default, or "en")
-KNOWLEDGE_LOCALE="zh-CN"
+SQLALCHEMY_BINDS='{"knowledge":"sqlite+aiosqlite:///data/knowledge.sqlite3"}'
 ```
 
-Run database migrations before starting:
+For PostgreSQL, use a `postgresql+psycopg://` connection string and enable `CREATE EXTENSION vector;` in the target database.
+
+### Local embedding model
+
+Every index uses one pinned model, so callers never choose an encoder.
+
+| Model | Language | Dimensions | Revision |
+| --- | --- | --- | --- |
+| `BAAI/bge-small-zh-v1.5` | Chinese | 512 | `7999e1d3359715c523056ef9478215996d62a620` |
+
+Download the pinned model into the Hugging Face cache used by the bot process before use:
 
 ```bash
-nb orm upgrade
+hf download BAAI/bge-small-zh-v1.5 --revision 7999e1d3359715c523056ef9478215996d62a620 --include "*.json" "vocab.txt" "model.safetensors"
 ```
 
-## Commands
+Loading and inference use local files. The default device is `cpu` and the default batch size is
+`32`. Set `KNOWLEDGE_EMBEDDING_DEVICE` or `KNOWLEDGE_EMBEDDING_BATCH_SIZE` to override them.
+`check_model` reports whether the pinned model is available in the local cache.
 
-All management commands live under `/kb` (protected by `nonebot-plugin-uniperm` nodes `knowledge.read`, `knowledge.write`, and `knowledge.admin`; `SUPERUSER` bypasses by default):
+Apply the schema migrations with `nb orm upgrade` before starting the bot. Back up an existing
+database first: migration `7f3a91c04d18` pins every index to the single model, drops all stored
+vectors and index versions, and renames the index tables. Rebuild every knowledge base with
+`rebuild_kb` afterwards.
 
-- `/kb list [--all]`
-- `/kb create <slug> [--name ...] [--desc ...] [--embedder ...] [--chunk-tokens ...] [--sync-dir ...]`
-- `/kb info <slug>` / `/kb update <slug> ...` / `/kb delete <slug> [--purge]`
-- `/kb add <slug> [<path_or_url>] [--title ...]` / `/kb add-text <slug> --title <title> <text>`
-- `/kb docs <slug>` / `/kb replace <slug> <doc_id> <path_or_url>` / `/kb remove <slug> <doc_id>` / `/kb sync <slug>`
-- `/kb search <slug[,slug2...]> <query> [--top-k 5] [--mode hybrid|vector|keyword]`
-- `/kb reindex <slug> [--embedder ...]` / `/kb status <slug>` / `/kb jobs [<slug>]` / `/kb job <id>` / `/kb retry <id>` / `/kb cancel <id>`
-- `/kb models` / `/kb check [<slug>]` / `/kb export <file>` / `/kb import <file>`
-
-## Cross-Plugin Usage
+## Python API
 
 ```python
 from nonebot import require
 
 require("knowledge")
-import knowledge as kb
+from knowledge import ChunkInput, add_document, create_kb, list_kbs, search
 
-result = await kb.search("VPN setup", kb=["it", "common"], top_k=5)
+
+async def example():
+    await create_kb("support", name="Support", description="Product troubleshooting")
+    bases = await list_kbs()
+    await add_document(
+        "support",
+        title="VPN setup",
+        source_uri="support/vpn",
+        chunks=[
+            ChunkInput(content="Check that the VPN client is running.", section_path="Setup"),
+        ],
+    )
+    result = await search("VPN connection issue", kb_slugs=["support"], top_k=3)
+    return bases, result.hits
 ```
+
+| Area | Public operations |
+| --- | --- |
+| Knowledge bases | `create_kb`, `get_kb`, `list_kbs`, `update_kb`, `delete_kb`, `restore_kb` |
+| Documents and chunks | `add_document`, `get_document`, `list_documents`, `update_document`, `remove_document`, `list_chunks` |
+| Retrieval | `search`, `get_chunk_window` |
+| Indexes and jobs | `rebuild_kb`, `list_index_versions`, `get_job`, `list_jobs`, `retry_job`, `cancel_job` |
+| Diagnostics and backup | `check_health`, `check_model`, `export_archive`, `import_archive` |
+
+Each hit includes the stored text, source references within its document, a chunk ID, and the similarity score. `search` returns the bases it queried in `searched_kbs` and the bases without an active index in `skipped_kbs`. Knowledge base deletion archives the base by default. Pass `purge=True` for permanent deletion. Catch `KnowledgeError` to inspect a domain failure's `code` and `params`.
+
+## Upgrading from 0.2
+
+Version 0.3 uses the Python API and vector search. Migrate callers of `/kb`, `add_chunks`, the document parser, and keyword or hybrid search to the current API. Pass caller-prepared `ChunkInput` records to `add_document` and use an optional `source_uri` as a document identifier. Structured backups use format version 2.
+
+Callers of `reindex_kb` and `check_models` move to `rebuild_kb` and `check_model`. `create_kb` and `rebuild_kb` no longer accept an `embedder` argument, `search` takes `kb_slugs` instead of `kb`, and `get_kb` returns `KnowledgeBaseInfo` without model fields.
+
+After migrating an existing database, rebuild every knowledge base, for example
+`await rebuild_kb("support", wait=True)`. Search and document writes require an active index built
+by the pinned model. Rebuilding preserves the stored document and chunk IDs.
+
+## Backups
+
+Pass a filesystem path to `export_archive` or `import_archive`. Both return the counts of
+knowledge bases and documents. The archive contains active and archived bases, their metadata,
+and the stored documents and ordered chunks. Import rejects existing slugs and rebuilds vectors
+with the pinned model. All imported bases and indexes are committed together, so a failed import
+can be retried after its cause is fixed.
+
+See [the design document](docs/design.md) for the storage and indexing contracts.

@@ -29,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: |
           uv venv --python ${{ matrix.python-version }}
-          uv pip install "nonebot-plugin-uniperm @ https://github.com/jhupo/nonebot-plugin-uniperm/releases/download/v0.1.1/nonebot_plugin_uniperm-0.1.1-py3-none-any.whl" -e ".[sqlite,dev]" ruff
+          uv pip install -e ".[sqlite,dev]" ruff
 
       - name: Lint with ruff
         run: .venv/bin/ruff check src tests

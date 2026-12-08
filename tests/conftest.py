@@ -1,77 +1,77 @@
+import asyncio
 import hashlib
-import math
+import os
+import sys
 import tempfile
 from pathlib import Path
 
 import nonebot
+import pytest
+import pytest_asyncio
 
 _TMP_ROOT = Path(tempfile.mkdtemp(prefix="nb_kb_pytest_"))
 _DEFAULT_DB_URL = f"sqlite+aiosqlite:///{(_TMP_ROOT / 'default.sqlite3').as_posix()}"
-_KB_DB_URL = f"sqlite+aiosqlite:///{(_TMP_ROOT / 'test_kb.sqlite3').as_posix()}"
-_PERM_DB_URL = f"sqlite+aiosqlite:///{(_TMP_ROOT / 'test_uniperm.sqlite3').as_posix()}"
+_KB_DB_URL = os.environ.get(
+    "KNOWLEDGE_TEST_DATABASE_URL",
+    f"sqlite+aiosqlite:///{(_TMP_ROOT / 'test_kb.sqlite3').as_posix()}",
+)
 
 
 def pytest_configure() -> None:
+    if sys.platform == "win32" and _KB_DB_URL.startswith("postgresql"):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     nonebot.init(
         driver="~none",
-        superusers={"admin1"},
-        command_start={"/"},
         alembic_startup_check=False,
         sqlalchemy_database_url=_DEFAULT_DB_URL,
-        sqlalchemy_binds={"knowledge": _KB_DB_URL, "uniperm": _PERM_DB_URL},
-        knowledge_default_embedder="emb8",
-        knowledge_embedders={
-            "emb8": {
-                "provider": "mock_det",
-                "model": "mock-8d",
-                "options": {"mock_dim": 8},
-            },
-            "emb16": {
-                "provider": "mock_det",
-                "model": "mock-16d",
-                "options": {"mock_dim": 16},
-            },
-            "broken": {
-                "provider": "mock_det",
-                "model": "mock-broken",
-                "dimensions": 8,
-                "options": {"mock_dim": 8, "always_fail": True},
-            },
-        },
+        sqlalchemy_binds={"knowledge": _KB_DB_URL},
     )
+    assert nonebot.load_plugin("knowledge") is not None
 
-    nonebot.load_plugin("knowledge")
 
-    from tarina import lang
+@pytest.fixture(scope="session", autouse=True)
+def deterministic_model_inference():
+    from knowledge.embedder import DIMENSION, BgeEmbedder
 
-    lang.select("en-US")
+    def encode(embedder, texts):
+        def encode_text(text):
+            vector = [0.0] * DIMENSION
+            for token in text.lower().split():
+                index = int.from_bytes(hashlib.sha256(token.encode()).digest()[:4], "big")
+                vector[index % len(vector)] += 1
+            if not any(vector):
+                vector[0] = 1
+            return vector
 
-    from knowledge.config import EmbedderConfig
-    from knowledge.embeddings.base import (
-        BaseEmbedder,
-        register_embedder_provider,
-    )
-    from knowledge.exceptions import EmbedderUnavailableError
+        return [encode_text(text) for text in texts]
 
-    class DeterministicTestEmbedder(BaseEmbedder):
-        def __init__(self, profile: str, config: EmbedderConfig) -> None:
-            super().__init__(profile, config)
-            self._dim = int(config.options.get("mock_dim", config.dimensions or 8))
-            self._fail = bool(config.options.get("always_fail", False))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(BgeEmbedder, "_encode_texts", encode)
+        yield
 
-        async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
-            if self._fail:
-                raise EmbedderUnavailableError(self.profile, "simulated upstream outage")
-            vectors: list[list[float]] = []
-            for text in texts:
-                vec = [0.0] * self._dim
-                tokens = text.lower().split() or [text.lower()]
-                for tok in tokens:
-                    digest = hashlib.sha256(tok.encode("utf-8")).digest()
-                    for i in range(self._dim):
-                        vec[i] += (digest[i % len(digest)] / 255.0) - 0.5
-                norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-                vectors.append([v / norm for v in vec])
-            return vectors
 
-    register_embedder_provider("mock_det", DeterministicTestEmbedder)
+@pytest.fixture
+def fail_model(monkeypatch):
+    import knowledge
+
+    def fail(*, patch=monkeypatch):
+        def unavailable(_texts):
+            raise OSError("simulated local model failure")
+
+        patch.setattr(knowledge._embedder, "_encode_texts", unavailable)
+
+    return fail
+
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def knowledge_lifecycle():
+    from nonebot_plugin_orm import init_orm
+
+    from knowledge import _start_knowledge, _stop_knowledge
+
+    await init_orm()
+    await _start_knowledge()
+    try:
+        yield
+    finally:
+        await _stop_knowledge()
