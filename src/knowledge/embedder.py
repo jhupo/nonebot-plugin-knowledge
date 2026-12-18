@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from .config import Config
 from .errors import EmbedderUnavailableError, EmbeddingValidationError
+from .i18n import Lang
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -21,23 +22,35 @@ def normalize_embeddings(
 ) -> list[list[float]]:
     """Validate local inference output and normalize it for cosine search."""
     if len(vectors) != expected_count:
-        raise EmbeddingValidationError(f"Expected {expected_count} vectors, got {len(vectors)}")
+        raise EmbeddingValidationError(
+            Lang.nbp_knowledge.embedding.count(
+                expected=expected_count, actual=len(vectors)
+            )
+        )
 
     normalized: list[list[float]] = []
     for index, vector in enumerate(vectors):
         if len(vector) != dimension:
             raise EmbeddingValidationError(
-                f"Expected dimension {dimension} at index {index}, got {len(vector)}"
+                Lang.nbp_knowledge.embedding.dimension(
+                    dimension=dimension, index=index, actual=len(vector)
+                )
             )
         if not all(map(math.isfinite, vector)):
-            raise EmbeddingValidationError(f"Non-finite value at index {index}")
+            raise EmbeddingValidationError(
+                Lang.nbp_knowledge.embedding.nonfinite(index=index)
+            )
         scale = max(map(abs, vector))
         if not scale:
-            raise EmbeddingValidationError(f"Zero vector norm at index {index}")
+            raise EmbeddingValidationError(
+                Lang.nbp_knowledge.embedding.zero(index=index)
+            )
         scaled = [value / scale for value in vector]
         norm = math.hypot(*scaled)
         if scale <= 1e-8 / norm:
-            raise EmbeddingValidationError(f"Near-zero vector norm at index {index}")
+            raise EmbeddingValidationError(
+                Lang.nbp_knowledge.embedding.near_zero(index=index)
+            )
         normalized.append([value / norm for value in scaled])
     return normalized
 
@@ -83,7 +96,9 @@ class BgeEmbedder:
             vectors = await asyncio.to_thread(self._encode_texts, texts)
         except Exception as exc:
             raise EmbedderUnavailableError(MODEL_ID, str(exc)) from exc
-        return normalize_embeddings(vectors, expected_count=len(texts), dimension=DIMENSION)
+        return normalize_embeddings(
+            vectors, expected_count=len(texts), dimension=DIMENSION
+        )
 
     async def embed_query(self, query: str) -> list[float]:
         [vector] = await self.embed_chunks([query])

@@ -1,0 +1,86 @@
+{
+  "$schema": ".lang.schema.json",
+  "nbp-knowledge": {
+    "plugin": {
+      "description": "管理多个知识库并提供向量检索。",
+      "usage": "使用 require(\"knowledge\") 加载插件后调用公开的 Python API。"
+    },
+    "error": {
+      "kb_not_found": "知识库「{slug}」不存在",
+      "kb_already_exists": "知识库「{slug}」已存在",
+      "kb_archived": "知识库「{slug}」已归档",
+      "doc_not_found": "知识库「{slug}」中不存在文档 #{doc_id}",
+      "empty_document": "文档「{title}」未提供任何文本块",
+      "embedder_unavailable": "嵌入模型「{profile}」不可用：{reason}",
+      "embedding_invalid": "向量校验失败：{reason}",
+      "job_conflict": "知识库「{slug}」已有待执行或运行中的任务「{job_id}」",
+      "job_not_found": "任务「{job_id}」不存在",
+      "document_changed": "文档 #{doc_id} 已变更，请重新读取后更新。"
+    },
+    "validation": {
+      "empty_slug": "知识库标识不能为空",
+      "slug_length": "知识库标识不能超过 128 个字符",
+      "name_length": "知识库名称不能超过 256 个字符",
+      "title_length": "文档标题不能超过 {limit} 个字符",
+      "uri_length": "文档来源 URI 不能超过 {limit} 个字符",
+      "chunk_sequence": "chunks 必须是由 ChunkInput 组成的序列",
+      "chunk_type": "chunks 中只能包含 ChunkInput 对象",
+      "chunk_content": "文本块内容不能为空或仅包含空白字符，也不能包含 NUL 字符",
+      "top_k": "top_k 必须在 1 到 1000 之间"
+    },
+    "embedding": {
+      "count": "预期得到 {expected} 个向量，实际得到 {actual} 个",
+      "dimension": "下标 {index} 处的向量维度应为 {dimension}，实际为 {actual}",
+      "nonfinite": "下标 {index} 处的向量包含非有限值",
+      "zero": "下标 {index} 处的向量范数为零",
+      "near_zero": "下标 {index} 处的向量范数接近零"
+    },
+    "index": {
+      "model_mismatch": "已存储的索引使用了不支持的嵌入模型。请迁移数据库，然后使用 rebuild_kb 重建每个知识库的索引。",
+      "rebuild_required": "知识库「{slug}」缺少有效索引，请先使用 rebuild_kb 重建索引。",
+      "target_missing": "任务「{job_id}」的重建目标已不存在",
+      "rebuild_conflict": "重建任务「{job_id}」与并发文档写入持续冲突",
+      "retry_status": "任务「{job_id}」处于 {status} 状态，无法重试",
+      "superseded": "重建目标版本 {version} 已被取代"
+    },
+    "archive": {
+      "invalid_slug": "知识库标识 {slug!r} 无效或重复",
+      "duplicate_source": "知识库「{slug}」中存在重复的文档来源 URI",
+      "invalid": "知识库备份无效：{reason}"
+    },
+    "storage": {
+      "sqlite_missing": "未安装 sqlite-vec，请安装插件的 [sqlite] 可选依赖",
+      "sqlite_load": "无法加载 sqlite-vec 扩展",
+      "pg_extension": "尚未启用 PostgreSQL 的 vector 扩展（pgvector）。请在目标数据库中执行 CREATE EXTENSION vector;",
+      "check_failed": "{backend} 功能检查失败：{reason}"
+    },
+    "log": {
+      "started": "已启动，存储后端为 {backend}，模型为 {model}",
+      "stopped": "已关闭",
+      "job_started": "开始执行任务 id='{job_id}' type='{job_type}' kb_id={kb_id}",
+      "job_succeeded": "任务成功 id='{job_id}' type='{job_type}'",
+      "job_cancelled": "任务已取消 id='{job_id}' type='{job_type}'",
+      "job_failed": "任务失败 id='{job_id}' type='{job_type}'：{reason}"
+    },
+    "vector": {
+      "invalid": "无效的向量扩展：{path}",
+      "encoding": "{name} 不支持 {encoding}",
+      "disabled": "未启用向量扩展。",
+      "owner": "索引需要 {name}（{encoding}）。",
+      "dialect": "{name} 无法使用 {dialect}。",
+      "results": "向量扩展返回了无效结果。"
+    },
+    "command": {
+      "confirm": "请在 30 秒内回复 YES 确认：{target}",
+      "cancelled": "已取消或目标已变更。",
+      "done": "已完成。",
+      "failed": "操作失败，请检查日志。",
+      "invalid": "名称、来源或参数无效。",
+      "failure": "任务 {name} 失败。",
+      "missing": "无法加载插件 {name}。",
+      "sync": "新增：{added}；更新：{updated}；未变化：{skipped}。",
+      "busy": "正在运行。",
+      "idle": "尚未运行。"
+    }
+  }
+}

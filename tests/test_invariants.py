@@ -32,6 +32,7 @@ def test_invalid_local_model_output_is_rejected(vectors) -> None:
 
 async def test_only_the_pinned_bge_model_is_supported() -> None:
     result = await knowledge.check_model()
+    assert result is not None
     assert (result.model, result.available, result.dimension) == (MODEL_ID, True, DIMENSION)
     assert not hasattr(knowledge, "EmbeddingModel")
     assert "knowledge_embedding_model" not in knowledge.Config.model_fields

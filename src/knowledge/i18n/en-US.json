@@ -1,0 +1,86 @@
+{
+  "$schema": ".lang.schema.json",
+  "nbp-knowledge": {
+    "plugin": {
+      "description": "Multi-knowledge-base management and vector retrieval.",
+      "usage": "Load with require(\"knowledge\") and call the public Python API."
+    },
+    "error": {
+      "kb_not_found": "Knowledge base '{slug}' not found",
+      "kb_already_exists": "Knowledge base '{slug}' already exists",
+      "kb_archived": "Knowledge base '{slug}' is archived",
+      "doc_not_found": "Document #{doc_id} not found in knowledge base '{slug}'",
+      "empty_document": "No chunks supplied for '{title}'",
+      "embedder_unavailable": "Embedder '{profile}' is unavailable: {reason}",
+      "embedding_invalid": "Embedding validation failed: {reason}",
+      "job_conflict": "Knowledge base '{slug}' already has an active job '{job_id}'",
+      "job_not_found": "Job '{job_id}' not found",
+      "document_changed": "Document #{doc_id} changed. Read it again before updating."
+    },
+    "validation": {
+      "empty_slug": "Knowledge base slug cannot be empty",
+      "slug_length": "Knowledge base slug cannot exceed 128 characters",
+      "name_length": "Knowledge base name cannot exceed 256 characters",
+      "title_length": "Document title cannot exceed {limit} characters",
+      "uri_length": "Document source URI cannot exceed {limit} characters",
+      "chunk_sequence": "chunks must be a sequence of ChunkInput",
+      "chunk_type": "chunks must contain only ChunkInput values",
+      "chunk_content": "Chunk content must be nonblank text without NUL characters",
+      "top_k": "top_k must be between 1 and 1000"
+    },
+    "embedding": {
+      "count": "Expected {expected} vectors, got {actual}",
+      "dimension": "Expected dimension {dimension} at index {index}, got {actual}",
+      "nonfinite": "Non-finite value at index {index}",
+      "zero": "Zero vector norm at index {index}",
+      "near_zero": "Near-zero vector norm at index {index}"
+    },
+    "index": {
+      "model_mismatch": "Stored indexes use an unsupported embedding model. Migrate the database and rebuild every knowledge base with rebuild_kb.",
+      "rebuild_required": "Knowledge base '{slug}' has no valid index. Run rebuild_kb before writing documents.",
+      "target_missing": "Reindex target disappeared for job '{job_id}'",
+      "rebuild_conflict": "Rebuild of job '{job_id}' kept conflicting with concurrent document writes",
+      "retry_status": "Job '{job_id}' cannot be retried in status '{status}'",
+      "superseded": "Reindex target version {version} was already superseded"
+    },
+    "archive": {
+      "invalid_slug": "Invalid or duplicate knowledge base slug {slug!r}",
+      "duplicate_source": "Duplicate document source URI in '{slug}'",
+      "invalid": "Invalid knowledge archive: {reason}"
+    },
+    "storage": {
+      "sqlite_missing": "sqlite-vec is not installed; install with [sqlite] extra",
+      "sqlite_load": "sqlite-vec extension failed to load",
+      "pg_extension": "PostgreSQL extension 'vector' (pgvector) is not enabled. Run 'CREATE EXTENSION vector;' in the target database.",
+      "check_failed": "{backend} capability check failed: {reason}"
+    },
+    "log": {
+      "started": "started with storage backend '{backend}' (model='{model}')",
+      "stopped": "shutdown complete",
+      "job_started": "starting job id='{job_id}' type='{job_type}' kb_id={kb_id}",
+      "job_succeeded": "job id='{job_id}' type='{job_type}' succeeded",
+      "job_cancelled": "job id='{job_id}' type='{job_type}' cancelled",
+      "job_failed": "job id='{job_id}' type='{job_type}' failed: {reason}"
+    },
+    "vector": {
+      "invalid": "Invalid vector extension: {path}",
+      "encoding": "{name} does not support {encoding}",
+      "disabled": "Vector extension is disabled.",
+      "owner": "Index requires {name} ({encoding}).",
+      "dialect": "{name} cannot use {dialect}.",
+      "results": "Invalid vector results."
+    },
+    "command": {
+      "confirm": "Reply YES within 30 seconds: {target}",
+      "cancelled": "Cancelled or target changed.",
+      "done": "Done.",
+      "failed": "Operation failed. Check the logs.",
+      "invalid": "Invalid name, source or arguments.",
+      "failure": "Task {name} failed.",
+      "missing": "Cannot load plugin {name}.",
+      "sync": "Added: {added}; updated: {updated}; unchanged: {skipped}.",
+      "busy": "Already running.",
+      "idle": "Not run yet."
+    }
+  }
+}

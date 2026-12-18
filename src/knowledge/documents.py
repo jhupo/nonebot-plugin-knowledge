@@ -1,118 +1,74 @@
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tarina.lang.model import LangItem
 
+from . import vector
+from .bases import require_active_kb
 from .document_reads import count_chunks, require_active_document, to_document_info
 from .embedder import BgeEmbedder
-from .errors import EmptyDocumentError, InvalidOperationError, KBArchivedError, KBNotFoundError
-from .indexing.versions import ensure_active_index, require_index_model
-from .indexing.writer import MAX_WRITE_ATTEMPTS, DocumentIndexer, StaleWriteError
-from .storage.database import get_session, kb_write_lock, lock_and_get_kb
-from .storage.tables import Chunk, Document, KnowledgeBase
+from .errors import EmptyDocumentError, InvalidOperationError
+from .i18n import Lang
+from .indexing.versions import ensure_active_index, require_index_model, require_unindexed
+from .indexing.writer import index_chunks, remove_document_index
+from .storage.database import get_session, lock_and_get_kb
+from .storage.tables import Chunk, Document, IndexVersion, KnowledgeBase
 from .types import ChunkInput, DocumentInfo
 
-ObservedState = tuple[Any, ...]
-Observe = Callable[[AsyncSession, KnowledgeBase], Awaitable[ObservedState]]
-WriteDocument = Callable[[AsyncSession, KnowledgeBase, list[list[float]]], Awaitable[DocumentInfo]]
 
-
-def _require_length(value: str, limit: int, label: str) -> None:
+def _require_length(value: str, limit: int, message: LangItem) -> None:
     if len(value) > limit:
-        raise InvalidOperationError(f"{label} cannot exceed {limit} characters")
+        raise InvalidOperationError(message(limit=limit))
 
 
 class DocumentWriter:
     """Store caller-prepared chunks and maintain their indexes transactionally."""
 
-    def __init__(self, index_writer: DocumentIndexer, embedder: BgeEmbedder) -> None:
-        self._index_writer = index_writer
+    def __init__(self, embedder: BgeEmbedder) -> None:
         self._embedder = embedder
 
     @staticmethod
     def _validate_chunks(chunks: Sequence[ChunkInput], title: str) -> list[ChunkInput]:
         if isinstance(chunks, (str, bytes)):
-            raise TypeError("chunks must be a sequence of ChunkInput")
+            raise TypeError(Lang.nbp_knowledge.validation.chunk_sequence())
         inputs = list(chunks)
         if not inputs:
             raise EmptyDocumentError(title)
         if not all(isinstance(item, ChunkInput) for item in inputs):
-            raise TypeError("chunks must contain only ChunkInput values")
+            raise TypeError(Lang.nbp_knowledge.validation.chunk_type())
         return inputs
 
-    @staticmethod
-    async def _require_active_kb(session: AsyncSession, kb_slug: str) -> KnowledgeBase:
-        kb = await session.scalar(select(KnowledgeBase).where(KnowledgeBase.slug == kb_slug))
-        if kb is None:
-            raise KBNotFoundError(kb_slug)
-        if kb.status != "active":
-            raise KBArchivedError(kb_slug)
-        return kb
+    async def _embed(self, slug: str, chunks: list[ChunkInput], doc_id: int | None = None) -> list[list[float]]:
+        async with get_session() as session:
+            kb = require_active_kb(
+                await session.scalar(select(KnowledgeBase).where(KnowledgeBase.slug == slug)),
+                slug,
+            )
+            if doc_id is not None:
+                await require_active_document(session, kb, doc_id)
+            if vector.store is None:
+                await require_unindexed(session, kb)
+                return []
+            await require_index_model(session)
+        return await self._embedder.embed_chunks([chunk.content for chunk in chunks])
 
     @staticmethod
-    async def _lock_active_kb(session: AsyncSession, kb_slug: str) -> KnowledgeBase:
-        kb = await lock_and_get_kb(session, kb_slug=kb_slug)
-        if kb is None:
-            raise KBNotFoundError(kb_slug)
-        if kb.status != "active":
-            raise KBArchivedError(kb_slug)
-        return kb
-
-    async def _observe_source(
-        self, session: AsyncSession, kb: KnowledgeBase, source_uri: str
-    ) -> ObservedState:
-        doc = await session.scalar(
-            select(Document).where(Document.kb_id == kb.id, Document.source_uri == source_uri)
-        )
-        await require_index_model(session)
-        return (doc.doc_version if doc is not None else None, kb.active_index_version_id)
-
-    async def _observe_document(
-        self, session: AsyncSession, kb: KnowledgeBase, doc_id: int
-    ) -> ObservedState:
-        doc = await require_active_document(session, kb, doc_id)
-        await require_index_model(session)
-        return (doc.doc_version, kb.active_index_version_id)
-
-    async def _write_with_retry(
-        self,
-        kb_slug: str,
-        *,
-        texts: list[str],
-        observe: Observe,
-        write: WriteDocument,
-    ) -> DocumentInfo:
-        """Encode outside any transaction, then commit only if nothing changed."""
-        async with kb_write_lock(kb_slug):
-            for _ in range(MAX_WRITE_ATTEMPTS):
-                async with get_session() as session:
-                    kb = await self._require_active_kb(session, kb_slug)
-                    state = await observe(session, kb)
-                vectors = await self._embedder.embed_chunks(texts)
-                try:
-                    async with get_session() as session, session.begin():
-                        kb = await self._lock_active_kb(session, kb_slug)
-                        current = await observe(session, kb)
-                        if current != state:
-                            raise StaleWriteError
-                        return await write(session, kb, vectors)
-                except StaleWriteError:
-                    continue
-        raise InvalidOperationError(
-            f"Document write to '{kb_slug}' kept conflicting with concurrent changes"
-        )
+    async def _lock_active_kb(session: AsyncSession, slug: str) -> KnowledgeBase:
+        return require_active_kb(await lock_and_get_kb(session, kb_slug=slug), slug)
 
     async def _replace_chunks(
         self,
         session: AsyncSession,
-        kb: KnowledgeBase,
+        version: IndexVersion | None,
         doc: Document,
         chunks: list[ChunkInput],
         vectors: list[list[float]],
     ) -> None:
-        await self._index_writer.remove_document_index(session, doc.id)
+        if version is not None:
+            await remove_document_index(session, doc.id)
         await session.execute(delete(Chunk).where(Chunk.doc_id == doc.id))
         rows = await session.scalars(
             insert(Chunk).returning(Chunk),
@@ -127,11 +83,12 @@ class DocumentWriter:
                 for ordinal, item in enumerate(chunks)
             ],
         )
+        if version is None:
+            return
         ordered = sorted(rows, key=lambda row: row.ordinal)
-        version = await ensure_active_index(session, kb)
-        await self._index_writer.index_chunks(
+        await index_chunks(
             session,
-            kb_id=doc.kb_id,
+            doc_id=doc.id,
             version=version,
             chunk_ids=[row.id for row in ordered],
             vectors=vectors,
@@ -145,14 +102,15 @@ class DocumentWriter:
         chunks: Sequence[ChunkInput],
         source_uri: str | None = None,
         metadata: dict[str, Any] | None = None,
+        replace: bool = True,
     ) -> DocumentInfo:
-        """Store ordered chunks. A repeated source URI replaces that document."""
+        """Replace repeated source URIs unless replace=False requires a new document."""
         inputs = self._validate_chunks(chunks, title)
         uri = source_uri or f"chunks://{uuid4().hex}"
 
-        async def write(
-            session: AsyncSession, kb: KnowledgeBase, vectors: list[list[float]]
-        ) -> DocumentInfo:
+        vectors = await self._embed(kb_slug, inputs)
+        async with get_session() as session, session.begin():
+            kb = await self._lock_active_kb(session, kb_slug)
             return await self.upsert_document_by_source(
                 session,
                 kb,
@@ -160,15 +118,9 @@ class DocumentWriter:
                 chunks=inputs,
                 vectors=vectors,
                 source_uri=uri,
+                replace=replace,
                 metadata=metadata,
             )
-
-        return await self._write_with_retry(
-            kb_slug,
-            texts=[item.content for item in inputs],
-            observe=lambda session, kb: self._observe_source(session, kb, uri),
-            write=write,
-        )
 
     async def upsert_document_by_source(
         self,
@@ -180,25 +132,27 @@ class DocumentWriter:
         vectors: list[list[float]],
         source_uri: str,
         metadata: dict[str, Any] | None,
+        replace: bool = True,
     ) -> DocumentInfo:
         """Insert or replace a document by its source URI in the caller's transaction."""
-        _require_length(title, 512, "Document title")
-        _require_length(source_uri, 512, "Document source URI")
-        doc = await session.scalar(
-            select(Document).where(Document.kb_id == kb.id, Document.source_uri == source_uri)
-        )
+        _require_length(title, 512, Lang.nbp_knowledge.validation.title_length)
+        _require_length(source_uri, 512, Lang.nbp_knowledge.validation.uri_length)
+        version = await ensure_active_index(session, kb)
+        doc = await session.scalar(select(Document).where(Document.kb_id == kb.id, Document.source_uri == source_uri))
         if doc is None:
             doc = Document(kb_id=kb.id, source_uri=source_uri, title=title, status="active")
             session.add(doc)
             await session.flush()
         else:
+            if not replace:
+                raise InvalidOperationError(Lang.nbp_knowledge.archive.duplicate_source(slug=kb.slug))
             doc.title = title
             doc.status = "active"
             doc.doc_version += 1
         if metadata is not None:
             doc.metadata_json = dict(metadata)
         kb.doc_revision += 1
-        await self._replace_chunks(session, kb, doc, chunks, vectors)
+        await self._replace_chunks(session, version, doc, chunks, vectors)
         await session.flush()
         return to_document_info(doc, kb.slug, len(chunks))
 
@@ -210,66 +164,41 @@ class DocumentWriter:
         title: str | None = None,
         chunks: Sequence[ChunkInput] | None = None,
         metadata: dict[str, Any] | None = None,
+        expected_version: int | None = None,
     ) -> DocumentInfo:
-        """Update a document by ID. Supplying chunks replaces the whole ordered sequence."""
+        """Replace supplied fields, rejecting stale writes when expected_version is given."""
         inputs = self._validate_chunks(chunks, title or str(doc_id)) if chunks is not None else None
-        if inputs is None:
-            return await self._update_document_metadata(
-                kb_slug, doc_id, title=title, metadata=metadata
-            )
-
-        async def write(
-            session: AsyncSession, kb: KnowledgeBase, vectors: list[list[float]]
-        ) -> DocumentInfo:
-            doc = await require_active_document(session, kb, doc_id)
-            if title is not None:
-                _require_length(title, 512, "Document title")
-                doc.title = title
-            if metadata is not None:
-                doc.metadata_json = dict(metadata)
-            await self._replace_chunks(session, kb, doc, inputs, vectors)
-            kb.doc_revision += 1
-            doc.doc_version += 1
-            await session.flush()
-            return to_document_info(doc, kb_slug, len(inputs))
-
-        return await self._write_with_retry(
-            kb_slug,
-            texts=[item.content for item in inputs],
-            observe=lambda session, kb: self._observe_document(session, kb, doc_id),
-            write=write,
-        )
-
-    async def _update_document_metadata(
-        self,
-        kb_slug: str,
-        doc_id: int,
-        *,
-        title: str | None,
-        metadata: dict[str, Any] | None,
-    ) -> DocumentInfo:
-        async with get_session() as session:
+        vectors = await self._embed(kb_slug, inputs, doc_id) if inputs is not None else []
+        async with get_session() as session, session.begin():
             kb = await self._lock_active_kb(session, kb_slug)
             doc = await require_active_document(session, kb, doc_id)
+            if expected_version is not None and doc.doc_version != expected_version:
+                raise InvalidOperationError(Lang.nbp_knowledge.error.document_changed(doc_id=doc_id))
             if title is not None:
-                _require_length(title, 512, "Document title")
+                _require_length(title, 512, Lang.nbp_knowledge.validation.title_length)
                 doc.title = title
             if metadata is not None:
                 doc.metadata_json = dict(metadata)
-            if title is not None or metadata is not None:
+            if inputs is not None:
+                version = await ensure_active_index(session, kb)
+                await self._replace_chunks(session, version, doc, inputs, vectors)
+                kb.doc_revision += 1
+                count = len(inputs)
+            else:
+                count = await count_chunks(session, doc_id)
+            if inputs is not None or title is not None or metadata is not None:
                 doc.doc_version += 1
-            count = await count_chunks(session, doc_id)
             await session.flush()
-            result = to_document_info(doc, kb_slug, count)
-            await session.commit()
-            return result
+            return to_document_info(doc, kb_slug, count)
 
-    async def remove_document(self, kb_slug: str, doc_id: int) -> bool:
+    async def remove_document(self, kb_slug: str, doc_id: int) -> None:
         async with get_session() as session:
             kb = await self._lock_active_kb(session, kb_slug)
             doc = await require_active_document(session, kb, doc_id)
-            await self._index_writer.remove_document_index(session, doc.id)
+            if vector.store is None:
+                await require_unindexed(session, kb)
+            else:
+                await remove_document_index(session, doc.id)
             await session.delete(doc)
             kb.doc_revision += 1
             await session.commit()
-            return True

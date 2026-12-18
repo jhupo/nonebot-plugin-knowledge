@@ -1,0 +1,400 @@
+{
+  "title": "Lang Schema",
+  "description": "Schema for lang file",
+  "type": "object",
+  "properties": {
+    "nbp-knowledge": {
+      "title": "Nbp-knowledge",
+      "description": "Scope 'nbp-knowledge' of lang item",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "title": "Plugin",
+          "description": "Scope 'plugin' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "title": "description",
+              "description": "value of lang item type 'description'",
+              "type": "string"
+            },
+            "usage": {
+              "title": "usage",
+              "description": "value of lang item type 'usage'",
+              "type": "string"
+            }
+          }
+        },
+        "error": {
+          "title": "Error",
+          "description": "Scope 'error' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kb_not_found": {
+              "title": "kb_not_found",
+              "description": "value of lang item type 'kb_not_found'",
+              "type": "string"
+            },
+            "kb_already_exists": {
+              "title": "kb_already_exists",
+              "description": "value of lang item type 'kb_already_exists'",
+              "type": "string"
+            },
+            "kb_archived": {
+              "title": "kb_archived",
+              "description": "value of lang item type 'kb_archived'",
+              "type": "string"
+            },
+            "doc_not_found": {
+              "title": "doc_not_found",
+              "description": "value of lang item type 'doc_not_found'",
+              "type": "string"
+            },
+            "empty_document": {
+              "title": "empty_document",
+              "description": "value of lang item type 'empty_document'",
+              "type": "string"
+            },
+            "embedder_unavailable": {
+              "title": "embedder_unavailable",
+              "description": "value of lang item type 'embedder_unavailable'",
+              "type": "string"
+            },
+            "embedding_invalid": {
+              "title": "embedding_invalid",
+              "description": "value of lang item type 'embedding_invalid'",
+              "type": "string"
+            },
+            "job_conflict": {
+              "title": "job_conflict",
+              "description": "value of lang item type 'job_conflict'",
+              "type": "string"
+            },
+            "job_not_found": {
+              "title": "job_not_found",
+              "description": "value of lang item type 'job_not_found'",
+              "type": "string"
+            },
+            "document_changed": {
+              "title": "document_changed",
+              "description": "value of lang item type 'document_changed'",
+              "type": "string"
+            }
+          }
+        },
+        "validation": {
+          "title": "Validation",
+          "description": "Scope 'validation' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "empty_slug": {
+              "title": "empty_slug",
+              "description": "value of lang item type 'empty_slug'",
+              "type": "string"
+            },
+            "slug_length": {
+              "title": "slug_length",
+              "description": "value of lang item type 'slug_length'",
+              "type": "string"
+            },
+            "name_length": {
+              "title": "name_length",
+              "description": "value of lang item type 'name_length'",
+              "type": "string"
+            },
+            "title_length": {
+              "title": "title_length",
+              "description": "value of lang item type 'title_length'",
+              "type": "string"
+            },
+            "uri_length": {
+              "title": "uri_length",
+              "description": "value of lang item type 'uri_length'",
+              "type": "string"
+            },
+            "chunk_sequence": {
+              "title": "chunk_sequence",
+              "description": "value of lang item type 'chunk_sequence'",
+              "type": "string"
+            },
+            "chunk_type": {
+              "title": "chunk_type",
+              "description": "value of lang item type 'chunk_type'",
+              "type": "string"
+            },
+            "chunk_content": {
+              "title": "chunk_content",
+              "description": "value of lang item type 'chunk_content'",
+              "type": "string"
+            },
+            "top_k": {
+              "title": "top_k",
+              "description": "value of lang item type 'top_k'",
+              "type": "string"
+            }
+          }
+        },
+        "embedding": {
+          "title": "Embedding",
+          "description": "Scope 'embedding' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "title": "count",
+              "description": "value of lang item type 'count'",
+              "type": "string"
+            },
+            "dimension": {
+              "title": "dimension",
+              "description": "value of lang item type 'dimension'",
+              "type": "string"
+            },
+            "nonfinite": {
+              "title": "nonfinite",
+              "description": "value of lang item type 'nonfinite'",
+              "type": "string"
+            },
+            "zero": {
+              "title": "zero",
+              "description": "value of lang item type 'zero'",
+              "type": "string"
+            },
+            "near_zero": {
+              "title": "near_zero",
+              "description": "value of lang item type 'near_zero'",
+              "type": "string"
+            }
+          }
+        },
+        "index": {
+          "title": "Index",
+          "description": "Scope 'index' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model_mismatch": {
+              "title": "model_mismatch",
+              "description": "value of lang item type 'model_mismatch'",
+              "type": "string"
+            },
+            "rebuild_required": {
+              "title": "rebuild_required",
+              "description": "value of lang item type 'rebuild_required'",
+              "type": "string"
+            },
+            "target_missing": {
+              "title": "target_missing",
+              "description": "value of lang item type 'target_missing'",
+              "type": "string"
+            },
+            "rebuild_conflict": {
+              "title": "rebuild_conflict",
+              "description": "value of lang item type 'rebuild_conflict'",
+              "type": "string"
+            },
+            "retry_status": {
+              "title": "retry_status",
+              "description": "value of lang item type 'retry_status'",
+              "type": "string"
+            },
+            "superseded": {
+              "title": "superseded",
+              "description": "value of lang item type 'superseded'",
+              "type": "string"
+            }
+          }
+        },
+        "archive": {
+          "title": "Archive",
+          "description": "Scope 'archive' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "invalid_slug": {
+              "title": "invalid_slug",
+              "description": "value of lang item type 'invalid_slug'",
+              "type": "string"
+            },
+            "duplicate_source": {
+              "title": "duplicate_source",
+              "description": "value of lang item type 'duplicate_source'",
+              "type": "string"
+            },
+            "invalid": {
+              "title": "invalid",
+              "description": "value of lang item type 'invalid'",
+              "type": "string"
+            }
+          }
+        },
+        "storage": {
+          "title": "Storage",
+          "description": "Scope 'storage' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sqlite_missing": {
+              "title": "sqlite_missing",
+              "description": "value of lang item type 'sqlite_missing'",
+              "type": "string"
+            },
+            "sqlite_load": {
+              "title": "sqlite_load",
+              "description": "value of lang item type 'sqlite_load'",
+              "type": "string"
+            },
+            "pg_extension": {
+              "title": "pg_extension",
+              "description": "value of lang item type 'pg_extension'",
+              "type": "string"
+            },
+            "check_failed": {
+              "title": "check_failed",
+              "description": "value of lang item type 'check_failed'",
+              "type": "string"
+            }
+          }
+        },
+        "log": {
+          "title": "Log",
+          "description": "Scope 'log' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "started": {
+              "title": "started",
+              "description": "value of lang item type 'started'",
+              "type": "string"
+            },
+            "stopped": {
+              "title": "stopped",
+              "description": "value of lang item type 'stopped'",
+              "type": "string"
+            },
+            "job_started": {
+              "title": "job_started",
+              "description": "value of lang item type 'job_started'",
+              "type": "string"
+            },
+            "job_succeeded": {
+              "title": "job_succeeded",
+              "description": "value of lang item type 'job_succeeded'",
+              "type": "string"
+            },
+            "job_cancelled": {
+              "title": "job_cancelled",
+              "description": "value of lang item type 'job_cancelled'",
+              "type": "string"
+            },
+            "job_failed": {
+              "title": "job_failed",
+              "description": "value of lang item type 'job_failed'",
+              "type": "string"
+            }
+          }
+        },
+        "vector": {
+          "title": "Vector",
+          "description": "Scope 'vector' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "invalid": {
+              "title": "invalid",
+              "description": "value of lang item type 'invalid'",
+              "type": "string"
+            },
+            "encoding": {
+              "title": "encoding",
+              "description": "value of lang item type 'encoding'",
+              "type": "string"
+            },
+            "disabled": {
+              "title": "disabled",
+              "description": "value of lang item type 'disabled'",
+              "type": "string"
+            },
+            "owner": {
+              "title": "owner",
+              "description": "value of lang item type 'owner'",
+              "type": "string"
+            },
+            "dialect": {
+              "title": "dialect",
+              "description": "value of lang item type 'dialect'",
+              "type": "string"
+            },
+            "results": {
+              "title": "results",
+              "description": "value of lang item type 'results'",
+              "type": "string"
+            }
+          }
+        },
+        "command": {
+          "title": "Command",
+          "description": "Scope 'command' of lang item",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "title": "confirm",
+              "description": "value of lang item type 'confirm'",
+              "type": "string"
+            },
+            "cancelled": {
+              "title": "cancelled",
+              "description": "value of lang item type 'cancelled'",
+              "type": "string"
+            },
+            "done": {
+              "title": "done",
+              "description": "value of lang item type 'done'",
+              "type": "string"
+            },
+            "failed": {
+              "title": "failed",
+              "description": "value of lang item type 'failed'",
+              "type": "string"
+            },
+            "invalid": {
+              "title": "invalid",
+              "description": "value of lang item type 'invalid'",
+              "type": "string"
+            },
+            "failure": {
+              "title": "failure",
+              "description": "value of lang item type 'failure'",
+              "type": "string"
+            },
+            "missing": {
+              "title": "missing",
+              "description": "value of lang item type 'missing'",
+              "type": "string"
+            },
+            "sync": {
+              "title": "sync",
+              "description": "value of lang item type 'sync'",
+              "type": "string"
+            },
+            "busy": {
+              "title": "busy",
+              "description": "value of lang item type 'busy'",
+              "type": "string"
+            },
+            "idle": {
+              "title": "idle",
+              "description": "value of lang item type 'idle'",
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

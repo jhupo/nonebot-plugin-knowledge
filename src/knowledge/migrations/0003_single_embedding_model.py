@@ -35,10 +35,6 @@ def upgrade(name: str = "") -> None:
     connection = op.get_bind()
     sqlite = connection.dialect.name == "sqlite"
     if sqlite:
-        from ..storage.sqlite_hooks import load_sqlite_vec
-
-        # Dropping a vec0 virtual table requires its module on this connection.
-        load_sqlite_vec(connection)
         # SQLite's legacy transaction mode starts a database transaction on DML.
         connection.exec_driver_sql(f"UPDATE {_ENTRY} SET id = id WHERE 0")
 
@@ -46,6 +42,9 @@ def upgrade(name: str = "") -> None:
     version_ids = connection.scalars(sa.text(f"SELECT id FROM {_VERSION}")).all()
     if sqlite:
         tables = set(sa.inspect(connection).get_table_names())
+        if any(f"nonebot_plugin_knowledge_vec_v{int(v)}" in tables for v in version_ids):
+            from knowledge.builtins.extensions.sqlite.hooks import load_sqlite_vec
+            load_sqlite_vec(connection)
         for version_id in version_ids:
             table = f"nonebot_plugin_knowledge_vec_v{int(version_id)}"
             if table in tables:

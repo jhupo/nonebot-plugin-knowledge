@@ -1,1 +1,0 @@
-"""Dialect-specific vector stores."""

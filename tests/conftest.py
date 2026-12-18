@@ -22,6 +22,8 @@ def pytest_configure() -> None:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     nonebot.init(
         driver="~none",
+        knowledge_vector_extension="@postgres" if _KB_DB_URL.startswith("postgresql") else "@sqlite",
+        knowledge_vector_encoding=os.getenv("KNOWLEDGE_TEST_ENCODING", "float32"),
         alembic_startup_check=False,
         sqlalchemy_database_url=_DEFAULT_DB_URL,
         sqlalchemy_binds={"knowledge": _KB_DB_URL},

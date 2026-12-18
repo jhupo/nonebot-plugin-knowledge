@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nonebot-plugin-knowledge"
-version = "0.2.7"
+version = "0.3.0"
 description = "Adapter-agnostic multi-knowledge-base management and vector retrieval plugin for NoneBot2."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -23,10 +23,9 @@ classifiers = [
 dependencies = [
     "nonebot2>=2.5.0,<3.0.0",
     "nonebot-plugin-orm>=0.7.5",
+    "tarina>=0.7.5",
     "sqlalchemy>=2.0.0",
     "pydantic>=2.0.0",
-    "huggingface-hub>=0.20.0",
-    "sentence-transformers>=5.0.0,<6.0.0",
 ]
 
 [project.urls]
@@ -34,18 +33,29 @@ Homepage = "https://github.com/jhupo/nonebot-plugin-knowledge"
 Repository = "https://github.com/jhupo/nonebot-plugin-knowledge"
 
 [project.optional-dependencies]
+embedding = [
+    "huggingface-hub>=0.20.0",
+    "sentence-transformers>=5.0.0,<6.0.0",
+]
+commands = [
+    "nonebot-plugin-alconna>=0.62.1,<1",
+    "nonebot-plugin-waiter>=0.8.1",
+    "nonebot-plugin-localstore~=0.7",
+]
 sqlite = [
+    "nonebot-plugin-knowledge[embedding]",
     "aiosqlite>=0.20.0",
     "sqlite-vec>=0.1.6",
 ]
 postgres = [
+    "nonebot-plugin-knowledge[embedding]",
     "psycopg[binary]>=3.2.0",
-    "pgvector>=0.3.5",
 ]
 all = [
-    "nonebot-plugin-knowledge[sqlite,postgres]",
+    "nonebot-plugin-knowledge[sqlite,postgres,commands]",
 ]
 dev = [
+    "nonebot-plugin-knowledge[commands]",
     "hypothesis>=6.100.0",
     "pytest>=8.2.0",
     "pytest-asyncio>=0.26.0",
@@ -55,7 +65,7 @@ dev = [
 packages = ["src/knowledge"]
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py310"
 src = ["src", "tests"]
 

@@ -5,7 +5,8 @@ from nonebot_plugin_orm import plugin_config
 from sqlalchemy import Column, Integer, MetaData, Table, create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from knowledge.storage.sqlite_hooks import attach_sqlite_vec, configure_sqlite_connections
+from knowledge.builtins.extensions.sqlite.hooks import attach_sqlite_vec
+from knowledge.storage.database import configure_database
 
 VIRTUAL_SQL = (
     "CREATE VIRTUAL TABLE nonebot_plugin_knowledge_vec_v42 USING vec0("
@@ -30,7 +31,10 @@ async def test_vec_table_reopens_and_alembic_ignores_shadow_tables(tmp_path) -> 
 
     async_engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
     try:
-        configure_sqlite_connections(async_engine)
+        async with async_engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+        configure_database(async_engine)
+        attach_sqlite_vec(async_engine)
         async with async_engine.connect() as connection:
             assert await connection.scalar(text("SELECT vec_version()"))
             assert await connection.scalar(text("PRAGMA foreign_keys")) == 1

@@ -3,10 +3,14 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .i18n import Lang
+
 
 class IndexVersionInfo(BaseModel):
     id: int
     kb_id: int
+    extension: str
+    encoding: str
     version_no: int
     base_doc_revision: int
     status: str
@@ -55,7 +59,7 @@ class ChunkInput(BaseModel):
     @classmethod
     def _nonblank_content(cls, value: str) -> str:
         if not value.strip() or "\x00" in value:
-            raise ValueError("Chunk content must be nonblank text without NUL characters")
+            raise ValueError(Lang.nbp_knowledge.validation.chunk_content())
         value.encode("utf-8")
         return value
 
@@ -91,7 +95,8 @@ class JobInfo(BaseModel):
     job_type: str
     status: str
     target_index_version_id: int | None = None
-    checkpoint: dict[str, Any] = Field(default_factory=dict)
+    done_docs: int
+    total_docs: int
     error_message: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -105,8 +110,12 @@ class ModelCheckResult(BaseModel):
 
 
 class HealthCheckResult(BaseModel):
+    """Encoding is the deployment default for new indexes, not the active version."""
+
     dialect: str
     storage_ok: bool
     storage_detail: str
-    model: ModelCheckResult
+    extension: str | None
+    encoding: str | None
+    model: ModelCheckResult | None
     kb_status: KnowledgeBaseInfo | None = None

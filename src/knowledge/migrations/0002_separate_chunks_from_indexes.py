@@ -115,6 +115,9 @@ def upgrade(name: str = "") -> None:
     # Keep vector keys from the active index and drop stale physical entries.
     if sqlite:
         tables = set(sa.inspect(connection).get_table_names())
+        if any(name.startswith("nonebot_plugin_knowledge_vec_v") for name in tables):
+            from knowledge.builtins.extensions.sqlite.hooks import load_sqlite_vec
+            load_sqlite_vec(connection)
         for version_id in connection.scalars(sa.text(f"SELECT id FROM {_VERSION}")).all():
             table = f"nonebot_plugin_knowledge_vec_v{int(version_id)}"
             if table in tables:

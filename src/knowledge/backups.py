@@ -1,16 +1,20 @@
+from array import array
 from asyncio import to_thread
+from collections.abc import AsyncGenerator
+from contextlib import aclosing, nullcontext
 from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import and_, select
 
+from . import vector
 from .bases import insert_knowledge_base
 from .documents import DocumentWriter
-from .embedder import BgeEmbedder
-from .errors import (
-    InvalidOperationError,
-)
+from .embedder import DIMENSION, BgeEmbedder
+from .errors import InvalidOperationError
+from .i18n import Lang
 from .storage.database import get_session
 from .storage.tables import Chunk, Document, KnowledgeBase
 from .types import ChunkInput
@@ -43,6 +47,10 @@ class KnowledgeArchive(BaseModel):
     knowledge_bases: list[ArchiveKnowledgeBase]
 
 
+def _serialize_base(base: dict[str, Any]) -> str:
+    return ArchiveKnowledgeBase.model_validate(base).model_dump_json()
+
+
 class ArchiveStore:
     """Export and restore structured knowledge archives."""
 
@@ -50,7 +58,8 @@ class ArchiveStore:
         self.documents = documents
         self._embedder = embedder
 
-    async def export_archive(self, output_path: Path) -> tuple[int, int]:
+    @staticmethod
+    async def _export_bases() -> AsyncGenerator[dict[str, Any], None]:
         statement = (
             select(KnowledgeBase, Document, Chunk)
             .select_from(KnowledgeBase)
@@ -62,12 +71,14 @@ class ArchiveStore:
             .order_by(KnowledgeBase.slug, Document.id, Chunk.ordinal)
             .execution_options(yield_per=500)
         )
-        bases: dict[int, dict[str, Any]] = {}
-        documents: dict[int, dict[str, Any]] = {}
+        base: dict[str, Any] | None = None
+        last_doc_id = None
         async with get_session() as session:
             async for kb, doc, chunk in await session.stream(statement):
-                if kb.id not in bases:
-                    bases[kb.id] = {
+                if base is None or kb.slug != base["slug"]:
+                    if base is not None:
+                        yield base
+                    base = {
                         "slug": kb.slug,
                         "name": kb.name,
                         "description": kb.description,
@@ -77,80 +88,100 @@ class ArchiveStore:
                     }
                 if doc is None:
                     continue
-                if doc.id not in documents:
-                    documents[doc.id] = {
-                        "source_uri": doc.source_uri,
-                        "title": doc.title,
-                        "metadata": doc.metadata_json,
-                        "chunks": [],
-                    }
-                    bases[kb.id]["documents"].append(documents[doc.id])
+                if doc.id != last_doc_id:
+                    last_doc_id = doc.id
+                    base["documents"].append(
+                        {
+                            "source_uri": doc.source_uri,
+                            "title": doc.title,
+                            "metadata": doc.metadata_json,
+                            "chunks": [],
+                        }
+                    )
                 if chunk is not None:
-                    documents[doc.id]["chunks"].append(
+                    base["documents"][-1]["chunks"].append(
                         {
                             "content": chunk.content,
                             "section_path": chunk.section_path,
                             "page_no": chunk.page_no,
                         }
                     )
-        bundle = KnowledgeArchive.model_validate(
-            {"version": 2, "knowledge_bases": list(bases.values())}
-        )
+            if base is not None:
+                yield base
+
+    async def export_archive(self, output_path: Path) -> tuple[int, int]:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        await to_thread(output_path.write_text, bundle.model_dump_json(indent=2), encoding="utf-8")
-        return len(bases), len(documents)
+        stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_path.parent, delete=False)
+        temporary = Path(stream.name)
+        bases = documents = 0
+        try:
+            with stream:
+                stream.write('{"version":2,"knowledge_bases":[')
+                async with aclosing(self._export_bases()) as records:
+                    async for base in records:
+                        if bases:
+                            stream.write(",")
+                        payload = await to_thread(_serialize_base, base)
+                        await to_thread(stream.write, payload)
+                        bases += 1
+                        documents += len(base["documents"])
+                stream.write("]}")
+            temporary.replace(output_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return bases, documents
 
     def _validate_archive(self, archive: KnowledgeArchive) -> None:
         slugs: set[str] = set()
         for base in archive.knowledge_bases:
             if base.slug != base.slug.strip() or base.slug in slugs:
-                raise InvalidOperationError(
-                    f"Invalid or duplicate knowledge base slug {base.slug!r}"
-                )
+                raise InvalidOperationError(Lang.nbp_knowledge.archive.invalid_slug(slug=base.slug))
             slugs.add(base.slug)
             sources = {doc.source_uri for doc in base.documents}
             if len(sources) != len(base.documents):
-                raise InvalidOperationError(f"Duplicate document source URI in '{base.slug}'")
+                raise InvalidOperationError(Lang.nbp_knowledge.archive.duplicate_source(slug=base.slug))
 
     async def import_archive(self, input_path: Path) -> tuple[int, int]:
         """Restore a v2 archive in one transaction, rejecting existing slugs."""
         try:
-            payload = await to_thread(input_path.read_bytes)
-            archive = KnowledgeArchive.model_validate_json(payload)
+            archive = await to_thread(lambda: KnowledgeArchive.model_validate_json(input_path.read_bytes()))
         except (OSError, ValidationError) as exc:
-            raise InvalidOperationError(f"Invalid knowledge archive: {exc}") from exc
+            raise InvalidOperationError(Lang.nbp_knowledge.archive.invalid(reason=exc)) from exc
         self._validate_archive(archive)
 
-        prepared: list[
-            tuple[ArchiveKnowledgeBase, list[tuple[ArchiveDocument, list[list[float]]]]]
-        ] = []
-        for base in sorted(archive.knowledge_bases, key=lambda item: item.slug):
-            documents = []
-            for doc in base.documents:
-                vectors = await self._embedder.embed_chunks([chunk.content for chunk in doc.chunks])
-                documents.append((doc, vectors))
-            prepared.append((base, documents))
-
-        created: list[tuple[ArchiveKnowledgeBase, KnowledgeBase]] = []
-        async with get_session() as session, session.begin():
-            for base, documents in prepared:
-                kb = KnowledgeBase(
-                    slug=base.slug,
-                    name=base.name,
-                    description=base.description,
-                    status=base.status,
-                    metadata_json=base.metadata,
-                )
-                await insert_knowledge_base(session, kb)
-                created.append((base, kb))
-                for doc, vectors in documents:
-                    await self.documents.upsert_document_by_source(
-                        session,
-                        kb,
-                        title=doc.title,
-                        chunks=doc.chunks,
-                        vectors=vectors,
-                        source_uri=doc.source_uri,
-                        metadata=doc.metadata,
+        bases = sorted(archive.knowledge_bases, key=lambda item: item.slug)
+        # Stage embeddings outside the write transaction without retaining every vector in RAM.
+        with TemporaryFile() if vector.store is not None else nullcontext() as staged:
+            for base in bases if staged is not None else ():
+                for doc in base.documents:
+                    rows = await self._embedder.embed_chunks([chunk.content for chunk in doc.chunks])
+                    await to_thread(
+                        array("d", (value for row in rows for value in row)).tofile,
+                        staged,
                     )
-        return len(created), sum(len(base.documents) for base, _ in created)
+            if staged is not None:
+                staged.seek(0)
+            async with get_session() as session, session.begin():
+                for base in bases:
+                    kb = KnowledgeBase(
+                        slug=base.slug,
+                        name=base.name,
+                        description=base.description,
+                        status=base.status,
+                        metadata_json=base.metadata,
+                    )
+                    await insert_knowledge_base(session, kb)
+                    for doc in base.documents:
+                        values = array("d")
+                        if staged is not None:
+                            await to_thread(values.fromfile, staged, DIMENSION * len(doc.chunks))
+                        await self.documents.upsert_document_by_source(
+                            session,
+                            kb,
+                            title=doc.title,
+                            chunks=doc.chunks,
+                            vectors=[values[i : i + DIMENSION].tolist() for i in range(0, len(values), DIMENSION)],
+                            source_uri=doc.source_uri,
+                            metadata=doc.metadata,
+                        )
+        return len(bases), sum(len(base.documents) for base in bases)

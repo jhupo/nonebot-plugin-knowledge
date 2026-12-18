@@ -7,11 +7,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .errors import (
     InvalidOperationError,
     KBAlreadyExistsError,
+    KBArchivedError,
     KBNotFoundError,
 )
-from .storage.database import get_session, lock_and_get_kb, resolve_storage_backend
-from .storage.tables import Chunk, Document, IndexVersion, KnowledgeBase
+from .i18n import Lang
+from .indexing.versions import clear_indexes
+from .storage.database import get_session, lock_and_get_kb
+from .storage.tables import Chunk, Document, KnowledgeBase
 from .types import KnowledgeBaseInfo
+
+
+def require_active_kb(kb: KnowledgeBase | None, slug: str) -> KnowledgeBase:
+    if kb is None:
+        raise KBNotFoundError(slug)
+    if kb.status != "active":
+        raise KBArchivedError(kb.slug)
+    return kb
 
 
 def matches_metadata(actual: dict[str, Any], expected: dict[str, Any] | None) -> bool:
@@ -70,10 +81,7 @@ async def insert_knowledge_base(session: AsyncSession, kb: KnowledgeBase) -> Non
             session.add(kb)
             await session.flush()
     except IntegrityError as exc:
-        if (
-            await session.scalar(select(KnowledgeBase.id).where(KnowledgeBase.slug == kb.slug))
-            is not None
-        ):
+        if await session.scalar(select(KnowledgeBase.id).where(KnowledgeBase.slug == kb.slug)) is not None:
             raise KBAlreadyExistsError(kb.slug) from exc
         raise
 
@@ -87,12 +95,12 @@ async def create_kb(
 ) -> KnowledgeBaseInfo:
     clean_slug = kb_slug.strip()
     if not clean_slug:
-        raise InvalidOperationError("Knowledge base slug cannot be empty")
+        raise InvalidOperationError(Lang.nbp_knowledge.validation.empty_slug())
     if len(clean_slug) > 128:
-        raise InvalidOperationError("Knowledge base slug cannot exceed 128 characters")
+        raise InvalidOperationError(Lang.nbp_knowledge.validation.slug_length())
     clean_name = (name or clean_slug).strip()
     if len(clean_name) > 256:
-        raise InvalidOperationError("Knowledge base name cannot exceed 256 characters")
+        raise InvalidOperationError(Lang.nbp_knowledge.validation.name_length())
 
     async with get_session() as session, session.begin():
         kb = KnowledgeBase(
@@ -116,9 +124,7 @@ async def create_kb(
 
 async def get_kb(kb_slug: str) -> KnowledgeBaseInfo | None:
     async with get_session() as session:
-        row = (
-            await session.execute(_select_kb_with_counts().where(KnowledgeBase.slug == kb_slug))
-        ).one_or_none()
+        row = (await session.execute(_select_kb_with_counts().where(KnowledgeBase.slug == kb_slug))).one_or_none()
         return _to_kb_info(*row) if row is not None else None
 
 
@@ -152,15 +158,13 @@ async def update_kb(
         if name is not None:
             kb.name = name.strip()
             if len(kb.name) > 256:
-                raise InvalidOperationError("Knowledge base name cannot exceed 256 characters")
+                raise InvalidOperationError(Lang.nbp_knowledge.validation.name_length())
         if description is not None:
             kb.description = description
         if metadata is not None:
             kb.metadata_json = dict(metadata)
         await session.commit()
-        row = (
-            await session.execute(_select_kb_with_counts().where(KnowledgeBase.slug == kb_slug))
-        ).one()
+        row = (await session.execute(_select_kb_with_counts().where(KnowledgeBase.slug == kb_slug))).one()
         return _to_kb_info(*row)
 
 
@@ -174,14 +178,7 @@ async def delete_kb(kb_slug: str, *, purge: bool = False) -> None:
             await session.commit()
             return
 
-        backend = await resolve_storage_backend()
-        ver_ids = list(
-            (
-                await session.scalars(select(IndexVersion.id).where(IndexVersion.kb_id == kb.id))
-            ).all()
-        )
-        for ver_id in ver_ids:
-            await backend.drop_index_version_storage(session, ver_id)
+        await clear_indexes(session, kb)
         await session.delete(kb)
         await session.commit()
 
@@ -193,7 +190,5 @@ async def restore_kb(kb_slug: str) -> KnowledgeBaseInfo:
             raise KBNotFoundError(kb_slug)
         kb.status = "active"
         await session.commit()
-        row = (
-            await session.execute(_select_kb_with_counts().where(KnowledgeBase.slug == kb_slug))
-        ).one()
+        row = (await session.execute(_select_kb_with_counts().where(KnowledgeBase.slug == kb_slug))).one()
         return _to_kb_info(*row)

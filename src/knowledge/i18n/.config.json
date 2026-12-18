@@ -1,0 +1,7 @@
+{
+  "name": "nonebot_plugin_knowledge",
+  "default": "zh-CN",
+  "require": [
+    "nbp-knowledge"
+  ]
+}

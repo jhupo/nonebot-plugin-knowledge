@@ -85,6 +85,8 @@ async def test_cancelled_rebuild_cannot_supersede_live_index(monkeypatch) -> Non
         assert (await kb.search("original content", kb_slugs=[slug])).hits
         with pytest.raises(JobConflictError):
             await asyncio.wait_for(kb.rebuild_kb(slug), timeout=5)
+        with pytest.raises(JobConflictError):
+            await kb.drop_index(slug)
         cancelled, state = await asyncio.wait_for(kb.cancel_job(job.id), timeout=5)
     finally:
         release.set()
@@ -185,3 +187,76 @@ async def test_rebuild_encodes_each_current_chunk_once_when_revision_changes(
     assert sorted(encoded) == ["additional", "original"]
     result = await kb.search("additional", kb_slugs=[slug], top_k=1)
     assert [hit.content for hit in result.hits] == ["additional"]
+
+
+async def test_cancelled_target_rejects_late_worker(monkeypatch):
+    from knowledge.errors import InvalidOperationError
+
+    slug = "late-worker"
+    await kb.create_kb(slug)
+    jobs = kb._rebuild_jobs
+    monkeypatch.setattr(jobs, "_schedule_reindex", lambda job_id: None)
+    job = await kb.rebuild_kb(slug)
+    cancelled, info = await kb.cancel_job(job.id)
+    assert cancelled and info.status == "cancelled"
+    with pytest.raises(InvalidOperationError):
+        await jobs._rebuilder.run(job.id)
+    assert (await kb.get_job(job.id)).status == "cancelled"
+    assert (await kb.get_kb(slug)).active_index_version_id is None
+
+
+async def test_rebuild_resumes_from_entries_without_rewriting_all_ids(monkeypatch):
+    from knowledge.storage.database import get_session
+    from knowledge.storage.tables import Job
+
+    slug = "compact-rebuild"
+    await kb.create_kb(slug)
+    docs = [
+        await kb.add_document(slug, title=text, chunks=[kb.ChunkInput(content=text)])
+        for text in ("first", "second", "third")
+    ]
+    encode = kb._embedder.embed_chunks
+    calls = []
+
+    async def interrupt(texts):
+        calls.extend(texts)
+        if len(calls) == 2:
+            raise OSError("interrupted")
+        return await encode(texts)
+
+    monkeypatch.setattr(kb._embedder, "embed_chunks", interrupt)
+    job = await kb.rebuild_kb(slug, wait=True)
+    assert job.status == "failed"
+    assert (job.done_docs, job.total_docs) == (1, len(docs))
+    async with get_session() as session:
+        stored = await session.get(Job, job.id)
+        assert (stored.done_docs, stored.total_docs) == (1, 3)
+    resumed = await kb.retry_job(job.id, wait=True)
+    assert resumed.status == "succeeded"
+    assert calls == ["first", "second", "second", "third"]
+    assert resumed.done_docs == resumed.total_docs == len(docs)
+
+
+async def test_running_cancel_is_durable_and_retryable(monkeypatch):
+    slug = "cancel-and-retry"
+    await kb.create_kb(slug)
+    await kb.add_document(slug, title="A", chunks=[kb.ChunkInput(content="original")])
+    scheduler = kb._rebuild_jobs
+    started = asyncio.Event()
+
+    async def pause(*args):
+        started.set()
+        await asyncio.Future()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduler._rebuilder, "_activate", pause)
+        job = await kb.rebuild_kb(slug)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await scheduler.recover_pending_jobs()
+        assert (await kb.get_job(job.id)).status == "running"
+        outcomes = await asyncio.gather(kb.cancel_job(job.id), kb.cancel_job(job.id))
+        assert sorted(changed for changed, _ in outcomes) == [False, True]
+        assert all(info.status == "cancelled" for _, info in outcomes)
+        assert (await kb.get_job(job.id)).done_docs == 0
+    assert (await kb.retry_job(job.id, wait=True)).status == "succeeded"
+    assert (await kb.search("original", kb_slugs=[slug])).hits

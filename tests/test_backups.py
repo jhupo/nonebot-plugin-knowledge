@@ -8,6 +8,7 @@ from knowledge.errors import (
     InvalidOperationError,
     KBAlreadyExistsError,
 )
+from knowledge.i18n import Lang
 
 
 def _base(slug: str) -> dict:
@@ -67,8 +68,9 @@ async def test_archive_rejects_old_format_and_validates_every_base(tmp_path) -> 
     with pytest.raises(InvalidOperationError):
         await kb.import_archive(path)
     _write(path, _base(slug), _base(slug))
-    with pytest.raises(InvalidOperationError, match="duplicate"):
+    with pytest.raises(InvalidOperationError) as error:
         await kb.import_archive(path)
+    assert str(error.value) == Lang.nbp_knowledge.archive.invalid_slug(slug=slug)
     assert await kb.get_kb(slug) is None
 
 
@@ -100,3 +102,18 @@ async def test_archive_collision_rolls_back_new_bases(tmp_path) -> None:
         await kb.import_archive(path)
     assert await kb.get_kb(new["slug"]) is None
     assert (await kb.get_kb(existing)).description == "Original"
+
+
+async def test_failed_export_preserves_existing_backup(tmp_path, monkeypatch):
+    path = tmp_path / "backup.json"
+    path.write_bytes(b"original")
+
+    def fail_replace(self, target):
+        assert self.parent == target.parent
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(type(path), "replace", fail_replace)
+    with pytest.raises(OSError, match="replacement failed"):
+        await kb.export_archive(path)
+    assert path.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [path]

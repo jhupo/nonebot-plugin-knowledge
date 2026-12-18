@@ -1,0 +1,121 @@
+{
+  "$schema": "./.template.schema.json",
+  "scopes": [
+    {
+      "scope": "nbp-knowledge",
+      "types": [
+        {
+          "subtype": "plugin",
+          "types": [
+            "description",
+            "usage"
+          ]
+        },
+        {
+          "subtype": "error",
+          "types": [
+            "kb_not_found",
+            "kb_already_exists",
+            "kb_archived",
+            "doc_not_found",
+            "empty_document",
+            "embedder_unavailable",
+            "embedding_invalid",
+            "job_conflict",
+            "job_not_found",
+            "document_changed"
+          ]
+        },
+        {
+          "subtype": "validation",
+          "types": [
+            "empty_slug",
+            "slug_length",
+            "name_length",
+            "title_length",
+            "uri_length",
+            "chunk_sequence",
+            "chunk_type",
+            "chunk_content",
+            "top_k"
+          ]
+        },
+        {
+          "subtype": "embedding",
+          "types": [
+            "count",
+            "dimension",
+            "nonfinite",
+            "zero",
+            "near_zero"
+          ]
+        },
+        {
+          "subtype": "index",
+          "types": [
+            "model_mismatch",
+            "rebuild_required",
+            "target_missing",
+            "rebuild_conflict",
+            "retry_status",
+            "superseded"
+          ]
+        },
+        {
+          "subtype": "archive",
+          "types": [
+            "invalid_slug",
+            "duplicate_source",
+            "invalid"
+          ]
+        },
+        {
+          "subtype": "storage",
+          "types": [
+            "sqlite_missing",
+            "sqlite_load",
+            "pg_extension",
+            "check_failed"
+          ]
+        },
+        {
+          "subtype": "log",
+          "types": [
+            "started",
+            "stopped",
+            "job_started",
+            "job_succeeded",
+            "job_cancelled",
+            "job_failed"
+          ]
+        },
+        {
+          "subtype": "vector",
+          "types": [
+            "invalid",
+            "encoding",
+            "disabled",
+            "owner",
+            "dialect",
+            "results"
+          ]
+        },
+        {
+          "subtype": "command",
+          "types": [
+            "confirm",
+            "cancelled",
+            "done",
+            "failed",
+            "invalid",
+            "failure",
+            "missing",
+            "sync",
+            "busy",
+            "idle"
+          ]
+        }
+      ]
+    }
+  ]
+}

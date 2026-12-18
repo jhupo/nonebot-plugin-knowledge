@@ -10,7 +10,7 @@ from alembic.operations import Operations
 from sqlalchemy import MetaData, Table, create_engine, inspect
 from sqlalchemy.engine import Connection, make_url
 
-from knowledge.storage.sqlite_hooks import attach_sqlite_vec
+from knowledge.builtins.extensions.sqlite.hooks import attach_sqlite_vec
 
 initial = import_module("knowledge.migrations.0001_initial_schema")
 separate_chunks = import_module("knowledge.migrations.0002_separate_chunks_from_indexes")
@@ -37,10 +37,7 @@ def migrate(connection: Connection, revision) -> None:
 
 def seed_legacy(connection: Connection) -> None:
     metadata = MetaData()
-    tables = {
-        name: Table(name, metadata, autoload_with=connection)
-        for name in (KB, DOCUMENT, VERSION, ENTRY, JOB)
-    }
+    tables = {name: Table(name, metadata, autoload_with=connection) for name in (KB, DOCUMENT, VERSION, ENTRY, JOB)}
     now = datetime.now(timezone.utc)
     stamps = {"created_at": now, "updated_at": now}
     connection.execute(
@@ -159,8 +156,7 @@ def create_legacy_indexes(connection: Connection) -> None:
             "index_version_id INTEGER NOT NULL, embedding vector NOT NULL)"
         )
         connection.exec_driver_sql(
-            f"INSERT INTO {PREFIX}chunk_vec VALUES "
-            "(41, 1, 1, '[1,0]'), (42, 1, 1, '[0,1]'), (51, 1, 2, '[1,0]')"
+            f"INSERT INTO {PREFIX}chunk_vec VALUES (41, 1, 1, '[1,0]'), (42, 1, 1, '[0,1]'), (51, 1, 2, '[1,0]')"
         )
         connection.exec_driver_sql(f"CREATE TABLE {PREFIX}chunk_fts (content tsvector)")
 
@@ -169,17 +165,12 @@ def assert_upgraded(connection: Connection) -> None:
     def rows(sql):
         return connection.exec_driver_sql(sql).all()
 
-    assert rows(f"SELECT name, description, active_index_version_id FROM {KB}") == [
-        ("Support", "Description", 1)
-    ]
+    assert rows(f"SELECT name, description, active_index_version_id FROM {KB}") == [("Support", "Description", 1)]
     assert rows(f"SELECT source_uri, title FROM {DOCUMENT} ORDER BY id") == [
         ("ref/1", "Doc 1"),
         ("ref/2", "Doc 2"),
     ]
-    assert rows(
-        f"SELECT doc_id, ordinal, section_path, page_no, content FROM {CHUNK} "
-        "ORDER BY doc_id, ordinal"
-    ) == [
+    assert rows(f"SELECT doc_id, ordinal, section_path, page_no, content FROM {CHUNK} ORDER BY doc_id, ordinal") == [
         (1, 0, "Install", 3, UNICODE_TEXT),
         (1, 1, "Install", 3, "Second"),
         (2, 0, "Notes", 2, UNICODE_TEXT),
@@ -195,19 +186,13 @@ def assert_upgraded(connection: Connection) -> None:
     if connection.dialect.name == "sqlite":
         assert rows(f"SELECT chunk_id FROM {PREFIX}vec_v2") == []
         assert rows(
-            f"SELECT chunk_id FROM {PREFIX}vec_v1 "
-            "WHERE embedding MATCH '[1,0]' AND k = 2 ORDER BY distance"
+            f"SELECT chunk_id FROM {PREFIX}vec_v1 WHERE embedding MATCH '[1,0]' AND k = 2 ORDER BY distance"
         ) == [(41,), (42,)]
     else:
-        assert rows(
-            f"SELECT chunk_id FROM {PREFIX}chunk_vec ORDER BY embedding <=> '[1,0]'::vector"
-        ) == [(41,), (42,)]
+        assert rows(f"SELECT chunk_id FROM {PREFIX}chunk_vec ORDER BY embedding <=> '[1,0]'::vector") == [(41,), (42,)]
 
     # An ORM-generated insert after migration must never reuse copied chunk IDs.
-    result = rows(
-        f"INSERT INTO {CHUNK} (doc_id, ordinal, section_path, content) "
-        "VALUES (2, 1, '', 'New') RETURNING id"
-    )
+    result = rows(f"INSERT INTO {CHUNK} (doc_id, ordinal, section_path, content) VALUES (2, 1, '', 'New') RETURNING id")
     assert result[0][0] > 42
 
 
@@ -260,6 +245,8 @@ def test_upgrade_preserves_text_and_live_vectors(tmp_path):
             assert_upgraded(connection)
             migrate(connection, single_model)
             assert_single_model(connection)
+            migrate(connection, import_module("knowledge.migrations.0004_stable_document_ids"))
+            migrate(connection, import_module("knowledge.migrations.0005_vector_extensions"))
             if connection.dialect.name == "postgresql":
                 connection.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
     finally:
@@ -285,8 +272,79 @@ def test_sqlite_upgrade_rolls_back_on_invalid_unindexed_document(tmp_path):
             assert connection.exec_driver_sql(
                 f"SELECT chunk_id FROM {PREFIX}vec_v1 ORDER BY chunk_id"
             ).scalars().all() == [41, 42, 999]
-            assert connection.exec_driver_sql(
-                f"SELECT id FROM {ENTRY} ORDER BY id"
-            ).scalars().all() == [41, 42, 51]
+            assert connection.exec_driver_sql(f"SELECT id FROM {ENTRY} ORDER BY id").scalars().all() == [41, 42, 51]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_sqlite_document_migration_preserves_live_index(tmp_path, interrupt, monkeypatch):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'stable.db').as_posix()}")
+    attach_sqlite_vec(engine)
+    try:
+        with engine.begin() as connection:
+            sql = connection.exec_driver_sql
+            sql("PRAGMA foreign_keys = ON")
+            migrate(connection, initial)
+            seed_legacy(connection)
+            create_legacy_indexes(connection)
+            migrate(connection, separate_chunks)
+            migrate(connection, single_model)
+            sql(
+                f"INSERT INTO {NEW_VERSION} "
+                "(id, kb_id, version_no, base_doc_revision, status, created_at) "
+                "VALUES (3, 1, 3, 3, 'active', CURRENT_TIMESTAMP)"
+            )
+            sql(f"UPDATE {KB} SET active_index_version_id = 3")
+            sql(
+                f"INSERT INTO {NEW_ENTRY} (id, kb_id, index_version_id, text_chunk_id) "
+                f"SELECT 101, 1, 3, min(id) FROM {NEW_CHUNK}"
+            )
+            sql(f"CREATE VIRTUAL TABLE {PREFIX}vec_v3 USING vec0(chunk_id INTEGER PRIMARY KEY, embedding float[2])")
+            sql(f"INSERT INTO {PREFIX}vec_v3 VALUES (101, '[1,0]')")
+            tables = [DOCUMENT, NEW_CHUNK, NEW_ENTRY, PREFIX + "vec_v3"]
+            before = [sql(f"SELECT * FROM {table} ORDER BY 1").all() for table in tables]
+        revision = import_module("knowledge.migrations.0004_stable_document_ids")
+        if interrupt:
+            with (
+                pytest.raises(RuntimeError, match="interrupted restore"),
+                engine.begin() as connection,
+            ):
+                execute = connection.exec_driver_sql
+
+                def interrupt_restore(statement, *args, **kwargs):
+                    if statement.startswith(f"INSERT INTO {NEW_ENTRY} SELECT"):
+                        raise RuntimeError("interrupted restore")
+                    return execute(statement, *args, **kwargs)
+
+                monkeypatch.setattr(connection, "exec_driver_sql", interrupt_restore)
+                migrate(connection, revision)
+            with engine.connect() as connection:
+                sql = connection.exec_driver_sql
+                assert before == [sql(f"SELECT * FROM {table} ORDER BY 1").all() for table in tables]
+                assert not sql("PRAGMA foreign_key_check").all()
+        with engine.begin() as connection:
+            sql = connection.exec_driver_sql
+            migrate(connection, revision)
+            assert before == [sql(f"SELECT * FROM {table} ORDER BY 1").all() for table in tables]
+            assert not sql("PRAGMA foreign_key_check").all()
+            sql(
+                f"INSERT INTO {JOB} (id,kb_id,job_type,status,target_index_version_id,payload_json,"
+                "checkpoint_json,created_at,updated_at) VALUES ('history',1,'reindex','failed',3,'{}',?,"
+                "CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                (json.dumps({"done_docs": 2, "total_docs": 4}),),
+            )
+            migrate(connection, import_module("knowledge.migrations.0005_vector_extensions"))
+            assert sql(f"SELECT extension, encoding FROM {NEW_VERSION}").one() == ("sqlite", "float32")
+            assert sql(f"SELECT done_docs,total_docs FROM {JOB}").one() == (2, 4)
+            assert before == [sql(f"SELECT * FROM {table} ORDER BY 1").all() for table in tables]
+            sql(f"DELETE FROM {DOCUMENT} WHERE id = 2")
+            sql(
+                f"INSERT INTO {DOCUMENT} (kb_id, source_uri, title, metadata_json, "
+                "status, doc_version, created_at, updated_at) "
+                "SELECT kb_id, 'new', title, metadata_json, status, doc_version, "
+                f"created_at, updated_at FROM {DOCUMENT} WHERE id=1"
+            )
+            assert sql(f"SELECT id FROM {DOCUMENT} WHERE source_uri='new'").scalar_one() > 2
     finally:
         engine.dispose()

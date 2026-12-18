@@ -1,1 +1,1 @@
-"""Database sessions, mapped tables, and vector storage."""
+"""Database sessions and relational models."""

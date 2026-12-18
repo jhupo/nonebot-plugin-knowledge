@@ -85,7 +85,7 @@ async def test_save_replace_and_remove_one_document() -> None:
     assert await kb.get_document("document-crud-separate", updated.id) is None
     with pytest.raises(DocumentNotFoundError):
         await kb.remove_document("document-crud-separate", updated.id)
-    assert await kb.remove_document("document-crud", updated.id) is True
+    assert await kb.remove_document("document-crud", updated.id) is None
     assert await kb.get_document("document-crud", updated.id) is None
     assert (await kb.search("Final content", kb_slugs=["document-crud"])).hits == []
 
@@ -117,3 +117,62 @@ async def test_failed_replacement_preserves_document_and_active_index(
     assert [(hit.chunk_id, hit.content) for hit in result.hits] == [
         (original_chunks[0].chunk_id, "legacy wording")
     ]
+
+
+async def test_deleted_document_id_cannot_address_a_new_document():
+    slug = "stable-document-id"
+    await kb.create_kb(slug)
+    chunks = [kb.ChunkInput(content="text")]
+    first = await kb.add_document(slug, title="A", chunks=chunks)
+    await kb.remove_document(slug, first.id)
+    second = await kb.add_document(slug, title="B", chunks=chunks)
+    assert second.id != first.id
+    with pytest.raises(DocumentNotFoundError):
+        await kb.update_document(slug, first.id, title="stale")
+
+
+async def test_unindexed_existing_documents_require_rebuild():
+    from knowledge.errors import InvalidOperationError
+    from knowledge.storage.database import get_session
+    from knowledge.storage.tables import Chunk, Document
+
+    slug = "migrated-documents"
+    base = await kb.create_kb(slug)
+    async with get_session() as session, session.begin():
+        doc = Document(kb_id=base.id, source_uri="old", title="Old")
+        session.add(doc)
+        await session.flush()
+        doc_id = doc.id
+        session.add(Chunk(doc_id=doc_id, ordinal=0, content="old"))
+    chunks = [kb.ChunkInput(content="new")]
+    with pytest.raises(InvalidOperationError, match="rebuild_kb"):
+        await kb.add_document(slug, title="New", chunks=chunks)
+    with pytest.raises(InvalidOperationError, match="rebuild_kb"):
+        await kb.update_document(slug, doc_id, chunks=chunks)
+    assert not await kb.list_index_versions(slug)
+    assert (await kb.rebuild_kb(slug, wait=True)).status == "succeeded"
+    await kb.add_document(slug, title="New", chunks=chunks)
+    assert {hit.content for hit in (await kb.search("old", kb_slugs=[slug])).hits} == {"old", "new"}
+
+
+async def test_write_reuses_embedding_after_index_switch(monkeypatch):
+    slug = "write-during-index-switch"
+    await kb.create_kb(slug)
+    await kb.add_document(slug, title="First", chunks=[kb.ChunkInput(content="first")])
+    embed = kb._embedder.embed_chunks
+    calls = 0
+
+    async def switch(texts):
+        nonlocal calls
+        vectors = await embed(texts)
+        if texts == ["second"]:
+            calls += 1
+            if calls == 1:
+                assert (await kb.rebuild_kb(slug, wait=True)).status == "succeeded"
+        return vectors
+
+    monkeypatch.setattr(kb._embedder, "embed_chunks", switch)
+    await kb.add_document(slug, title="Second", chunks=[kb.ChunkInput(content="second")])
+    assert calls == 1
+    result = await kb.search("second", kb_slugs=[slug])
+    assert {hit.content for hit in result.hits} == {"first", "second"}

@@ -43,15 +43,18 @@ def to_document_info(doc: Document, kb_slug: str, count: int) -> DocumentInfo:
         doc_version=doc.doc_version,
         chunk_count=count,
         metadata=dict(doc.metadata_json),
-        updated_at=doc.updated_at.replace(tzinfo=timezone.utc)
-        if doc.updated_at.tzinfo is None
-        else doc.updated_at.astimezone(timezone.utc),
+        updated_at=(
+            doc.updated_at.replace(tzinfo=timezone.utc)
+            if doc.updated_at.tzinfo is None
+            else doc.updated_at.astimezone(timezone.utc)
+        ),
     )
 
 
 async def count_chunks(session: AsyncSession, doc_id: int) -> int:
     return int(
-        await session.scalar(select(func.count(Chunk.id)).where(Chunk.doc_id == doc_id)) or 0
+        await session.scalar(select(func.count(Chunk.id)).where(Chunk.doc_id == doc_id))
+        or 0
     )
 
 
@@ -74,9 +77,13 @@ async def get_document(kb_slug: str, doc_id: int) -> DocumentInfo | None:
         return to_document_info(doc, slug, await count_chunks(session, doc.id))
 
 
-async def list_documents(kb_slug: str, *, limit: int = 50, offset: int = 0) -> list[DocumentInfo]:
+async def list_documents(
+    kb_slug: str, *, limit: int = 50, offset: int = 0
+) -> list[DocumentInfo]:
     async with get_session() as session:
-        kb_id = await session.scalar(select(KnowledgeBase.id).where(KnowledgeBase.slug == kb_slug))
+        kb_id = await session.scalar(
+            select(KnowledgeBase.id).where(KnowledgeBase.slug == kb_slug)
+        )
         if kb_id is None:
             raise KBNotFoundError(kb_slug)
         count = (
@@ -104,7 +111,9 @@ async def list_chunks(
 ) -> list[ChunkInfo]:
     """Read stored chunks in document order."""
     async with get_session() as session:
-        kb = await session.scalar(select(KnowledgeBase).where(KnowledgeBase.slug == kb_slug))
+        kb = await session.scalar(
+            select(KnowledgeBase).where(KnowledgeBase.slug == kb_slug)
+        )
         if kb is None:
             raise KBNotFoundError(kb_slug)
         doc = await require_active_document(session, kb, doc_id)
@@ -118,7 +127,9 @@ async def list_chunks(
         return [to_chunk_info(chunk, doc, kb_slug) for chunk in rows]
 
 
-async def get_chunk_window(chunk_id: int, *, before: int = 1, after: int = 1) -> list[ChunkInfo]:
+async def get_chunk_window(
+    chunk_id: int, *, before: int = 1, after: int = 1
+) -> list[ChunkInfo]:
     async with get_session() as session:
         row = (
             await session.execute(
