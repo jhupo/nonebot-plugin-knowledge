@@ -38,6 +38,7 @@ embedding = [
     "sentence-transformers>=5.0.0,<6.0.0",
 ]
 commands = [
+    "arclet-alconna>=1.8.44,<2",
     "nonebot-plugin-alconna>=0.62.1,<1",
     "nonebot-plugin-waiter>=0.8.1",
     "nonebot-plugin-localstore~=0.7",
